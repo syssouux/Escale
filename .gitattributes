@@ -1,0 +1,10 @@
+# Fins de ligne LF dans le dépôt (Codemagic compile sur macOS), CRLF pour les scripts Windows
+* text=auto eol=lf
+*.bat text eol=crlf
+*.png binary
+*.jpg binary
+*.jar binary
+*.mp4 binary
+*.mov binary
+*.f32 binary
+*.gray binary

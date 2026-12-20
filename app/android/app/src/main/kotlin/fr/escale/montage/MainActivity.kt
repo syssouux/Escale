@@ -1,0 +1,132 @@
+package fr.escale.montage
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.Executors
+
+/** Canaux Flutter ↔ moteur natif : décodage, fichiers, préparation des photos, rendu Media3. */
+class MainActivity : FlutterActivity() {
+    private val worker = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private var pendingPick: MethodChannel.Result? = null
+    private var progressSink: EventChannel.EventSink? = null
+    private lateinit var engine: Engine
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        engine = Engine(applicationContext)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        EventChannel(messenger, "montage/progress").setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                progressSink = events
+            }
+
+            override fun onCancel(arguments: Any?) {
+                progressSink = null
+            }
+        })
+        MethodChannel(messenger, "montage/engine").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "pickMusic" -> pickMusic(result)
+                "decodeAudio" -> background(result) {
+                    engine.decodeAudio(call.argument<String>("uri")!!, call.argument<String>("out")!!)
+                }
+                "videoFrames" -> background(result) {
+                    engine.videoFrames(
+                        call.argument<String>("uri")!!, call.argument<String>("out")!!,
+                        call.argument<Int>("fps")!!, call.argument<Int>("width")!!, call.argument<Int>("height")!!,
+                    ) { p -> main.post { progressSink?.success(p) } }
+                }
+                "openFd" -> background(result) { engine.openFd(call.argument<String>("uri")!!) }
+                "closeFd" -> {
+                    engine.closeFd(call.argument<Int>("handle")!!)
+                    result.success(null)
+                }
+                "prepareImage" -> background(result) {
+                    engine.prepareImage(
+                        call.argument<String>("uri")!!, call.argument<String>("out")!!,
+                        call.argument<Int>("width")!!, call.argument<Int>("height")!!,
+                    )
+                    null
+                }
+                "render" -> try {
+                    Renderer(applicationContext).render(
+                        call.arguments as Map<*, *>,
+                        onProgress = { p -> progressSink?.success(p) },
+                        onDone = { path -> result.success(path) },
+                        onError = { e -> result.error("render", e.message ?: e.toString(), null) },
+                    )
+                } catch (e: Throwable) {
+                    result.error("render", e.message ?: e.toString(), null)
+                }
+                "saveToGallery" -> background(result) {
+                    engine.saveToGallery(call.argument<String>("path")!!, call.argument<String>("name")!!)
+                }
+                "openVideo" -> {
+                    val i = Intent(Intent.ACTION_VIEW)
+                        .setDataAndType(Uri.parse(call.argument<String>("uri")!!), "video/mp4")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    startActivity(i)
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    /** Travail long hors du fil principal, réponse sur le fil principal. */
+    private fun background(result: MethodChannel.Result, block: () -> Any?) {
+        worker.execute {
+            try {
+                val v = block()
+                main.post { result.success(v) }
+            } catch (e: Throwable) {
+                main.post { result.error("engine", e.message ?: e.toString(), null) }
+            }
+        }
+    }
+
+    private fun pickMusic(result: MethodChannel.Result) {
+        pendingPick?.success(null)
+        pendingPick = result
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "audio/*"
+        }
+        startActivityForResult(i, PICK_MUSIC)
+    }
+
+    @Deprecated("API Activity classique, suffisante ici")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PICK_MUSIC) return
+        val r = pendingPick ?: return
+        pendingPick = null
+        val uri = data?.data
+        if (resultCode != Activity.RESULT_OK || uri == null) {
+            r.success(null)
+            return
+        }
+        try {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: SecurityException) {
+        }
+        var name = "musique"
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) name = c.getString(0) ?: name
+        }
+        r.success(mapOf("uri" to uri.toString(), "name" to name))
+    }
+
+    companion object {
+        private const val PICK_MUSIC = 4242
+    }
+}

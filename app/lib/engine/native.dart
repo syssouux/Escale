@@ -1,0 +1,88 @@
+/// Pont vers le moteur natif (Kotlin / Media3 sur Android, Swift / AVFoundation sur iOS).
+library;
+
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/services.dart';
+
+class NativeEngine {
+  static const _ch = MethodChannel('montage/engine');
+  static const _progress = EventChannel('montage/progress');
+
+  /// Sélecteur de fichier audio du système → (uri, nom affiché), ou null si annulé.
+  static Future<(String, String)?> pickMusic() async {
+    final r = await _ch.invokeMapMethod<String, Object?>('pickMusic');
+    if (r == null) return null;
+    return (r['uri'] as String, (r['name'] as String?) ?? 'musique');
+  }
+
+  /// Musique décodée en PCM mono float à 22 050 Hz.
+  static Future<Float32List> decodeAudio(String uri, String outPath) async {
+    await _ch.invokeMethod('decodeAudio', {'uri': uri, 'out': outPath});
+    final b = await File(outPath).readAsBytes();
+    final bd = ByteData.sublistView(b);
+    final out = Float32List(b.length ~/ 4);
+    for (var i = 0; i < out.length; i++) {
+      out[i] = bd.getFloat32(i * 4, Endian.little);
+    }
+    return out;
+  }
+
+  /// Images en niveaux de gris w × h, une tous les 1/fps s (analyse du tremblement), écrites
+  /// bout à bout dans [outPath] → nombre d'images. [onProgress] reçoit 0..1.
+  static Future<int> videoFrames(String uri, String outPath,
+      {int fps = 5, int w = 128, int h = 64, void Function(double)? onProgress}) async {
+    final sub = onProgress == null
+        ? null
+        : _progress.receiveBroadcastStream().listen((v) {
+            if (v is num) onProgress(v.toDouble());
+          });
+    try {
+      return await _ch.invokeMethod<int>('videoFrames', {'uri': uri, 'out': outPath, 'fps': fps, 'width': w, 'height': h}) ?? 0;
+    } finally {
+      await sub?.cancel();
+    }
+  }
+
+  /// Relit les images écrites par [videoFrames] (appelable dans un isolate).
+  static List<Uint8List> readFrames(String path, int n, int w, int h) {
+    final b = File(path).readAsBytesSync();
+    final count = n.clamp(0, b.length ~/ (w * h));
+    return [for (var i = 0; i < count; i++) Uint8List.sublistView(b, i * w * h, (i + 1) * w * h)];
+  }
+
+  /// Ouvre un média en lecture : chemin lisible par dart:io (/proc/self/fd/N sur Android)
+  /// et poignée à refermer avec [closeFd].
+  static Future<(String, int)> openFd(String uri) async {
+    final r = (await _ch.invokeMapMethod<String, Object?>('openFd', {'uri': uri}))!;
+    return (r['path'] as String, r['handle'] as int);
+  }
+
+  static Future<void> closeFd(int handle) => _ch.invokeMethod('closeFd', {'handle': handle});
+
+  /// Photo prête pour le montage : orientation EXIF, contraste auto, fond flou + photo
+  /// entière centrée, au format exact de la vidéo (JPEG).
+  static Future<void> prepareImage(String uri, String outPath, int w, int h) =>
+      _ch.invokeMethod('prepareImage', {'uri': uri, 'out': outPath, 'width': w, 'height': h});
+
+  /// Rendu de la timeline (JSON) ; [onProgress] reçoit 0..1.
+  static Future<String> render(Map<String, Object?> timeline, void Function(double) onProgress) async {
+    final sub = _progress.receiveBroadcastStream().listen((v) {
+      if (v is num) onProgress(v.toDouble());
+    });
+    try {
+      final path = await _ch.invokeMethod<String>('render', timeline);
+      return path!;
+    } finally {
+      await sub.cancel();
+    }
+  }
+
+  /// Copie le film dans la galerie (Films/Montages) → uri.
+  static Future<String> saveToGallery(String path, String name) async =>
+      (await _ch.invokeMethod<String>('saveToGallery', {'path': path, 'name': name}))!;
+
+  static Future<void> openVideo(String uri) => _ch.invokeMethod('openVideo', {'uri': uri});
+}

@@ -1,0 +1,13 @@
+**/.dart_tool/
+**/build/
+**/__pycache__/
+app/test/out/
+app/.flutter-plugins-dependencies
+app/android/.gradle/
+app/android/.kotlin/
+app/android/local.properties
+app/android/app/src/main/java/io/flutter/plugins/
+app/ios/Flutter/Generated.xcconfig
+app/ios/Flutter/flutter_export_environment.sh
+app/ios/Flutter/ephemeral/
+app/ios/Pods/

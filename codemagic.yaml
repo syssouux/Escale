@@ -1,0 +1,78 @@
+# Compilation iOS en ligne avec Codemagic (Mac M2), sans Mac à la maison.
+# À placer à la racine du dépôt Git (dossier escale/). Deux workflows :
+#
+#  ios-verif       compile sans signature : aucun compte Apple nécessaire. Lance aussi les
+#                  tests du cœur Dart. Produit montage-non-signe.ipa, installable avec
+#                  Sideloadly et un identifiant Apple gratuit (valable 7 jours).
+#
+#  ios-testflight  signe avec le compte Apple Developer et envoie l'appli sur TestFlight
+#                  (testeurs internes : pas de validation Apple). Demande une clé d'API
+#                  App Store Connect enregistrée dans Codemagic sous le nom « Montage ».
+
+workflows:
+  ios-verif:
+    name: iOS – vérification (non signé)
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      flutter: 3.50.3
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Tests du cœur Dart (montage_core)
+        script: |
+          cd montage_core
+          dart pub get
+          dart run test/run_all.dart
+      - name: Paquets Flutter
+        script: |
+          cd app
+          flutter pub get
+      - name: Compilation iOS sans signature
+        script: |
+          cd app
+          flutter build ios --release --no-codesign --build-number=$BUILD_NUMBER
+      - name: Paquet .ipa non signé (pour Sideloadly)
+        script: |
+          cd app/build/ios/iphoneos
+          rm -rf Payload montage-non-signe.ipa
+          mkdir Payload
+          cp -R Runner.app Payload/
+          zip -qry montage-non-signe.ipa Payload
+    artifacts:
+      - app/build/ios/iphoneos/montage-non-signe.ipa
+      - /tmp/xcodebuild_logs/*.log
+
+  ios-testflight:
+    name: iOS – TestFlight (signé)
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    integrations:
+      app_store_connect: Montage
+    environment:
+      flutter: 3.50.3
+      xcode: latest
+      cocoapods: default
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: fr.escale.montage
+    scripts:
+      - name: Profils de signature
+        script: |
+          cd app
+          xcode-project use-profiles --custom-export-options='{"testFlightInternalTestingOnly": true}'
+      - name: Paquets Flutter
+        script: |
+          cd app
+          flutter pub get
+      - name: Compilation et signature
+        script: |
+          cd app
+          flutter build ipa --release --build-number=$BUILD_NUMBER \
+            --export-options-plist=/Users/builder/export_options.plist
+    artifacts:
+      - app/build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
