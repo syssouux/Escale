@@ -1,3 +1,3 @@
-# Escale — appli Flutter
+# Escale — Flutter app
 
-Voir le [README principal](../README.md) : architecture, compilation Android, compilation iOS avec Codemagic.
+See the [main README](../README.md): architecture, Android build, iOS build with Codemagic.

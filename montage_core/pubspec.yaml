@@ -1,7 +1,7 @@
 name: montage_core
 description: >-
-  Cœur de calcul du montage calé sur le tempo : analyse musicale, plan de montage,
-  télémétrie GoPro, tri des photos, géométrie de la carte. Pur Dart, sans dépendance.
+  Core of Escale: music analysis, beat-synced shot planning, GoPro telemetry,
+  photo culling and trip map geometry. Pure Dart, no dependencies.
 version: 0.1.0
 publish_to: none
 
