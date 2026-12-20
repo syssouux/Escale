@@ -106,6 +106,14 @@ Différences avec Android :
 **Le Swift n'a pas pu être compilé ici** (pas de Xcode sous Linux). Sa syntaxe est vérifiée,
 mais pas les types : la première compilation sur Codemagic dira s'il reste des erreurs.
 
+### Icône
+
+Soleil couchant sur la mer, dont le reflet forme un égaliseur audio. Elle est dessinée par
+`tools/icone.py` (cairo), qui génère toutes les tailles iOS et l'icône adaptative Android
+(fond, premier plan, monochrome pour les icônes à thème d'Android 13+), plus les visuels
+des boutiques dans `tools/icone/`. Pour la modifier : `pip install cairocffi pillow`, puis
+`python tools/icone.py`.
+
 ### Compiler sans Mac : Codemagic
 
 `codemagic.yaml` (racine du dépôt) contient deux workflows :
