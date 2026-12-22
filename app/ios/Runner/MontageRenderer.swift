@@ -58,8 +58,21 @@ final class MontageRenderer {
       sources[uri] = try await makeSource(uri, w: w, h: h)
     }
 
-    let music = try await engine.avAsset(Args.str(a, "music"))
-    let musicTrack = try await music.loadTracks(withMediaType: .audio).first
+    // musique à partir du départ choisi : une composition la remet à zéro pour l'encodeur
+    let source = try await engine.avAsset(Args.str(a, "music"))
+    let music = AVMutableComposition()
+    var musicTrack: AVAssetTrack?
+    if let st = try await source.loadTracks(withMediaType: .audio).first,
+       let ct = music.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+      let from = CMTime(seconds: max(0, Args.dbl(a, "musicStart")), preferredTimescale: 44100)
+      let end = try await source.load(.duration)
+      let want = CMTime(value: CMTimeValue(total), timescale: CMTimeScale(fps))
+      let len = CMTimeMinimum(want, CMTimeSubtract(end, from))
+      if CMTimeCompare(len, .zero) > 0 {
+        try ct.insertTimeRange(CMTimeRange(start: from, duration: len), of: st, at: .zero)
+        musicTrack = ct
+      }
+    }
 
     let job = Job(
       w: w, h: h, fps: fps, total: total, out: out, shots: shots, sources: sources,
@@ -264,10 +277,11 @@ final class MontageRenderer {
     }
 
     // calques
-    let titleInfo = a["title"] as? [String: Any]
-    let title = (titleInfo?["path"] as? String).flatMap { CIImage(contentsOf: URL(fileURLWithPath: $0)) }
-    let titleFrames = titleInfo.map { Args.int($0, "frames") } ?? 0
-    let titleFade = titleInfo.map { Args.int($0, "fade") } ?? 0
+    // titre et textes des plans : calques plein cadre, chargés à la demande
+    let texts = Args.list(a, "overlays").map {
+      TextLayer(path: Args.str($0, "path"), start: Args.int($0, "start"), frames: Args.int($0, "frames"),
+                fade: Args.int($0, "fade"))
+    }
     var hud: [Int: String] = [:]
     for e in Args.list(a, "hud") {
       let st = Args.int(e, "start")
@@ -334,11 +348,17 @@ final class MontageRenderer {
               }
               if let m = mapLayer { img = m.composited(over: img) }
             }
-            // titre, en fondu
-            if let t = title, g < titleFrames {
-              let fade = Double(max(1, titleFade))
-              let alpha = max(0, min(1, min(Double(g) / fade, Double(titleFrames - g) / fade)))
-              if alpha > 0 { img = Self.withAlpha(t, alpha).composited(over: img) }
+            // titre et textes, en fondu
+            for t in texts {
+              let j = g - t.start
+              guard j >= 0, j < t.frames else {
+                t.image = nil
+                continue
+              }
+              let fade = Double(max(1, t.fade))
+              let alpha = max(0, min(1, min(Double(j + 1) / fade, Double(t.frames - j) / fade)))
+              if t.image == nil { t.image = CIImage(contentsOf: URL(fileURLWithPath: t.path)) }
+              if alpha > 0, let im = t.image { img = Self.withAlpha(im, alpha).composited(over: img) }
             }
             // HUD GoPro
             if let text = hud[g] {
@@ -404,6 +424,22 @@ final class MontageRenderer {
     writer.finishWriting { done.signal() }
     done.wait()
     if writer.status != .completed { throw writer.error ?? EngineError("Encodage échoué") }
+  }
+
+  /// Calque texte : fichier PNG plein cadre, chargé pendant son affichage seulement.
+  private final class TextLayer {
+    let path: String
+    let start: Int
+    let frames: Int
+    let fade: Int
+    var image: CIImage?
+
+    init(path: String, start: Int, frames: Int, fade: Int) {
+      self.path = path
+      self.start = start
+      self.frames = frames
+      self.fade = fade
+    }
   }
 
   /// Calque avec opacité réduite (CIColorMatrix agit sur les couleurs non prémultipliées).

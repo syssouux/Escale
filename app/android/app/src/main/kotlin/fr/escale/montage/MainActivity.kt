@@ -2,6 +2,7 @@ package fr.escale.montage
 
 import android.app.Activity
 import android.content.Intent
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -15,6 +16,9 @@ import java.util.concurrent.Executors
 /** Canaux Flutter ↔ moteur natif : décodage, fichiers, préparation des photos, rendu Media3. */
 class MainActivity : FlutterActivity() {
     private val worker = Executors.newSingleThreadExecutor()
+    private val previews = Executors.newSingleThreadExecutor()
+    private var player: MediaPlayer? = null
+    private var playerUri: String? = null
     private val main = Handler(Looper.getMainLooper())
     private var pendingPick: MethodChannel.Result? = null
     private var progressSink: EventChannel.EventSink? = null
@@ -77,14 +81,58 @@ class MainActivity : FlutterActivity() {
                     startActivity(i)
                     result.success(null)
                 }
+                "videoPreview" -> background(result, previews) {
+                    engine.videoPreview(
+                        call.argument<String>("uri")!!, call.argument<String>("out")!!,
+                        call.argument<Double>("start")!!, call.argument<Double>("duration")!!,
+                        call.argument<Int>("fps")!!, call.argument<Int>("maxSide")!!,
+                    )
+                }
+                "musicPlay" -> try {
+                    musicPlay(call.argument<String>("uri")!!, call.argument<Double>("at")!!)
+                    result.success(null)
+                } catch (e: Exception) {
+                    result.error("music", e.message, null)
+                }
+                "musicPause" -> {
+                    player?.takeIf { it.isPlaying }?.pause()
+                    result.success(null)
+                }
+                "musicPosition" -> result.success((player?.currentPosition ?: 0) / 1000.0)
                 else -> result.notImplemented()
             }
         }
     }
 
     /** Travail long hors du fil principal, réponse sur le fil principal. */
-    private fun background(result: MethodChannel.Result, block: () -> Any?) {
-        worker.execute {
+    /** Aperçu de la timeline : la musique depuis [at] secondes du morceau. */
+    private fun musicPlay(uri: String, at: Double) {
+        var p = player
+        if (p == null || playerUri != uri) {
+            p?.release()
+            p = MediaPlayer().apply {
+                setDataSource(applicationContext, Uri.parse(uri))
+                prepare()
+            }
+            player = p
+            playerUri = uri
+        }
+        p.seekTo((at * 1000).toLong(), MediaPlayer.SEEK_CLOSEST)
+        p.start()
+    }
+
+    override fun onDestroy() {
+        player?.release()
+        player = null
+        super.onDestroy()
+    }
+
+    private fun background(
+        result: MethodChannel.Result,
+        executor: java.util.concurrent.ExecutorService = worker,
+        block: () -> Any?,
+    ) {
+        executor.execute {
             try {
                 val v = block()
                 main.post { result.success(v) }

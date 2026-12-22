@@ -39,6 +39,23 @@ void main() {
     expect(img.height, 1080);
   });
 
+  testWidgets('texte d\'un plan : en bas, transparent ailleurs', (t) async {
+    final path = '${out.path}/caption.png';
+    await t.runAsync(() => renderCaptionPng(path, 1920, 1080, 'Sommet du Quiraing, 543 m', 2));
+    final img = await t.runAsync(() async =>
+        (await (await ui.instantiateImageCodec(File(path).readAsBytesSync())).getNextFrame()).image);
+    final px = (await t.runAsync(() => img!.toByteData(format: ui.ImageByteFormat.rawRgba)))!;
+    int alpha(int x, int y) => px.getUint8((y * 1920 + x) * 4 + 3);
+    var bottom = 0, top = 0;
+    for (var y = 0; y < 1080; y += 6) {
+      for (var x = 0; x < 1920; x += 6) {
+        if (alpha(x, y) > 128) y > 700 ? bottom++ : top++;
+      }
+    }
+    expect(bottom, greaterThan(200), reason: 'texte en bas');
+    expect(top, 0, reason: 'rien en haut');
+  });
+
   testWidgets('carte animée', (t) async {
     final geo = jsonDecode(File('../montage_core/test/fixtures/geo.json').readAsStringSync()) as Map;
     final segs = <int, Object>{};

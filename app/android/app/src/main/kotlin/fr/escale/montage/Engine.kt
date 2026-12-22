@@ -16,6 +16,7 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
@@ -397,6 +398,40 @@ class Engine(private val ctx: Context) {
             }
         }
         b.setPixels(a, 0, w, 0, 0, w, h)
+    }
+
+    /**
+     * Aperçu d'un extrait pour la timeline : une image JPEG tous les 1/fps s, côté ≤ maxSide,
+     * orientée (MediaMetadataRetriever applique la rotation). Image manquante : la précédente.
+     */
+    fun videoPreview(uri: String, out: String, start: Double, duration: Double, fps: Int, maxSide: Int): Int {
+        val dir = File(out)
+        dir.mkdirs()
+        val r = MediaMetadataRetriever()
+        try {
+            r.setDataSource(ctx, Uri.parse(uri))
+            var vw = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            var vh = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            if (rot == 90 || rot == 270) vw = vh.also { vh = vw }
+            if (vw <= 0 || vh <= 0) return 0
+            val k = minOf(1.0, maxSide.toDouble() / maxOf(vw, vh))
+            val dw = maxOf(2, (vw * k).toInt())
+            val dh = maxOf(2, (vh * k).toInt())
+            val n = maxOf(1, ceil(duration * fps).toInt())
+            var last: Bitmap? = null
+            for (i in 0 until n) {
+                val us = ((start + i.toDouble() / fps) * 1e6).toLong()
+                val bmp = r.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST, dw, dh) ?: last ?: continue
+                FileOutputStream(File(dir, "f_%03d.jpg".format(i))).use { bmp.compress(Bitmap.CompressFormat.JPEG, 80, it) }
+                if (last !== bmp) last?.recycle()
+                last = bmp
+            }
+            last?.recycle()
+            return n
+        } finally {
+            r.release()
+        }
     }
 
     // ───────────────────────── film terminé → galerie (Films/Montages)

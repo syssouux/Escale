@@ -1,5 +1,6 @@
-/// Orchestration : médias → carte → tri → musique → plan → passages → photos, titre, carte
-/// → timeline → rendu natif → galerie. Même enchaînement que montage.py.
+/// Deux temps, avec la timeline entre les deux :
+///  - [analyseTrip] : médias → carte → tri → musique → plan → passages vidéo → [Project]
+///  - [exportMontage] : photos, titre, textes, carte → timeline → rendu natif → galerie
 library;
 
 import 'dart:io';
@@ -13,45 +14,17 @@ import 'package:path_provider/path_provider.dart';
 
 import 'collect.dart';
 import 'native.dart';
+import 'project.dart';
 import 'render_map.dart';
 import 'render_title.dart';
 
-class MontageSettings {
-  final bool vertical;
-  final bool hud;
-  final bool map;
-  final bool cull;
-  final double maxJumpKm;
-  final int videoFactor;
-
-  /// Fournisseur de tuiles. tile.openstreetmap.org n'est permis que pour un usage personnel
-  /// occasionnel : avant de publier l'appli, passer à un fournisseur avec clé.
-  final String tileUrl;
-  final String attribution;
-
-  const MontageSettings({
-    this.vertical = false,
-    this.hud = true,
-    this.map = true,
-    this.cull = true,
-    this.maxJumpKm = 500,
-    this.videoFactor = 2,
-    this.tileUrl = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-    this.attribution = '© OpenStreetMap contributors',
-  });
-}
+export 'project.dart';
 
 class MontageResult {
   final String galleryUri;
   final String fileName;
   final List<String> log;
   const MontageResult(this.galleryUri, this.fileName, this.log);
-}
-
-/// Coût neutre pour une vidéo sans télémétrie : passages pris au milieu du clip.
-List<double> centerCost(double duration, {int pfps = 5}) {
-  final n = (duration * pfps).ceil();
-  return [for (var i = 0; i < n; i++) ((i / pfps) - duration / 2).abs() / math.max(duration, 1e-6)];
 }
 
 String _hud(double kmh, double alt) => '${kmh.round()} km/h   ${alt.round()} m';
@@ -77,14 +50,15 @@ int chooseFps(List<Media> media) {
 const double kMaxShakeAnalysis = 1200;
 
 // Calculs lourds en isolate. Chaque closure est créée dans une petite fonction où seuls ses
-// arguments sont visibles : créée dans buildMontage, elle emporterait tout son contexte
+// arguments sont visibles : créée dans une grande fonction, elle emporterait tout son contexte
 // (rappels vers l'interface compris, intransmissibles) et Isolate.run échouerait.
 Future<MusicAnalysis> _analyseMusicAsync(Float32List pcm) => Isolate.run(() => analyseMusic(pcm));
 
 Future<List<double>> _shakeAsync(String grayPath, int n) =>
     Isolate.run(() => shakeProfile(NativeEngine.readFrames(grayPath, n, 128, 64), 128, 64));
 
-Future<MontageResult> buildMontage({
+/// Analyse du voyage et plan automatique, prêt à retoucher dans la timeline.
+Future<Project> analyseTrip({
   required Album source,
   Album? selection,
   DateTimeRange? range,
@@ -93,17 +67,12 @@ Future<MontageResult> buildMontage({
   MontageSettings s = const MontageSettings(),
   required StepCallback onStep,
 }) async {
-  final log = <String>[];
-  void note(String m) {
-    log.add(m);
-    onStep(m, null);
-  }
+  void note(String m) => onStep(m, null);
 
   final cache = await getApplicationCacheDirectory();
   final work = Directory('${cache.path}/montage');
   if (work.existsSync()) work.deleteSync(recursive: true);
   work.createSync(recursive: true);
-  final w = s.vertical ? 1080 : 1920, h = s.vertical ? 1920 : 1080;
 
   // 1. médias
   final col = await collect(source: source.path, selection: selection?.path, range: range, onStep: onStep);
@@ -130,7 +99,7 @@ Future<MontageResult> buildMontage({
     note('Tri : ${c.duplicates} photo(s) de rafale/doublon et ${c.blurred} floue(s) écartée(s)');
   }
   if (pool.isEmpty) throw StateError('Aucun média à monter');
-  final dates = monthRange([for (final m in pool) m.ts]);
+  final keptSet = Set<Media>.identity()..addAll(pool);
   final fps = chooseFps(pool);
   note('Cadence : $fps images/s');
 
@@ -139,138 +108,175 @@ Future<MontageResult> buildMontage({
   final pcm = await NativeEngine.decodeAudio(musicUri, '${work.path}/music.f32');
   final music = await _analyseMusicAsync(pcm);
 
-  // 5. plan
-  final plan = planMontage(pool, music,
-      PlanOptions(selection: selection != null, hasMap: items.isNotEmpty, videoFactor: s.videoFactor, fps: fps));
-  final nShots = plan.shots.where((m) => m != null).length;
-  note('${music.bpm.toStringAsFixed(1)} BPM → $nShots plans${items.isNotEmpty ? ' + carte' : ''}'
-      '${plan.ratio < 0.97 ? ', durées ×${plan.ratio.toStringAsFixed(2)} pour caser le pré-tri' : ''}');
-  if (plan.dropped.isNotEmpty) {
-    note('${plan.dropped.length} média(s) écarté(s) faute de place dans la musique');
-  }
+  // 5. plan automatique
+  final p = Project(
+    music: music,
+    musicUri: musicUri,
+    fps: fps,
+    w: s.vertical ? 1080 : 1920,
+    h: s.vertical ? 1920 : 1080,
+    candidates: col.everything,
+    planPool: pool,
+    culled: Set<Media>.identity()..addAll(col.pool.where((m) => !m.isVideo && !keptSet.contains(m))),
+    uris: col.uris,
+    mapItems: items,
+    settings: s,
+    selection: selection != null,
+    workDir: work.path,
+    title: title,
+    dates: monthRange([for (final m in pool) m.ts]),
+  );
+  p.replan();
+  note('${music.bpm.toStringAsFixed(1)} BPM → ${p.shots.length} plans${p.hasMap ? ' + carte' : ''}');
+  if (p.dropped.isNotEmpty) note('${p.dropped.length} média(s) écarté(s) faute de place dans la musique');
 
-  // 6. passages vidéo : télémétrie GoPro (secousse au gyroscope, vitesse), sinon tremblement
-  //    mesuré image par image (corrélation de phase) ; vidéo trop longue : milieu du clip
-  final starts = Map<Media, List<double>>.identity();
-  final videos = plan.kept.where((m) => m.isVideo).toList();
+  // 6. passages vidéo : télémétrie GoPro, sinon tremblement image par image
+  final videos = <Media>[];
+  for (final sh in p.shots) {
+    if (sh.media.isVideo && !videos.any((v) => identical(v, sh.media))) videos.add(sh.media);
+  }
   for (var k = 0; k < videos.length; k++) {
-    final m = videos[k];
-    final lens = [
-      for (var i = 0; i < plan.shots.length; i++)
-        if (identical(plan.shots[i], m)) plan.nframes[i] / fps
-    ];
-    final srcLen = lens.reduce(math.max) / plan.slow[m]!;
-    List<double>? cost = m.tel != null ? windowCost(m.tel!, m.duration) : null;
-    if (cost == null && m.duration <= kMaxShakeAnalysis) {
-      final label = 'Analyse du tremblement (${k + 1}/${videos.length}) : ${m.name}';
-      onStep(label, 0);
-      try {
-        final gray = '${work.path}/shake.gray';
-        final n = await NativeEngine.videoFrames(col.uris[m]!, gray, onProgress: (p) => onStep(label, p));
-        final shake = await _shakeAsync(gray, n);
-        if (shake.isNotEmpty) cost = shake;
-      } catch (_) {
-        // décodeur indisponible pour ce format : passage pris au milieu
-      }
+    await ensureCost(p, videos[k], onStep: onStep, label: 'Analyse du tremblement (${k + 1}/${videos.length})');
+  }
+  return p;
+}
+
+/// Coût de passage d'une vidéo (calculé une fois) : secousses au gyroscope et vitesse pour une
+/// GoPro, sinon tremblement mesuré image par image ; vidéo trop longue : milieu du clip.
+Future<void> ensureCost(Project p, Media m, {StepCallback? onStep, String? label}) async {
+  if (!m.isVideo || p.cost.containsKey(m)) return;
+  List<double>? cost = m.tel != null ? windowCost(m.tel!, m.duration) : null;
+  final uri = p.uris[m];
+  if (cost == null && uri != null && m.duration <= kMaxShakeAnalysis) {
+    final text = '${label ?? 'Analyse du tremblement'} : ${m.name}';
+    onStep?.call(text, 0);
+    try {
+      final gray = '${p.workDir}/shake.gray';
+      final n = await NativeEngine.videoFrames(uri, gray, onProgress: (v) => onStep?.call(text, v));
+      final shake = await _shakeAsync(gray, n);
+      if (shake.isNotEmpty) cost = shake;
+    } catch (_) {
+      // décodeur indisponible pour ce format : passage pris au milieu
     }
-    starts[m] = pickWindows(cost ?? centerCost(m.duration), m.duration, srcLen, plan.reps[m]!);
+  }
+  p.cost[m] = cost ?? centerCost(m.duration);
+}
+
+/// Encode le montage tel qu'il est dans la timeline et l'enregistre dans la galerie.
+Future<MontageResult> exportMontage(Project p, {required StepCallback onStep}) async {
+  final log = <String>[];
+  void note(String m) {
+    log.add(m);
+    onStep(m, null);
   }
 
-  // 7. photos au format de la vidéo (fond flou, orientation, contraste)
-  final prepared = Map<Media, String>.identity();
-  final photos = plan.kept.where((m) => !m.isVideo).toList();
+  final cache = await getApplicationCacheDirectory();
+  final work = p.workDir;
+  Directory(work).createSync(recursive: true);
+  final w = p.w, h = p.h, fps = p.fps;
+  final fr = p.frames;
+  final cuts = p.videoCuts();
+  final firsts = <int>[0];
+  for (final n in fr) {
+    firsts.add(firsts.last + n);
+  }
+
+  // 1. photos au format du film (fond flou, orientation, contraste), gardées d'un export à l'autre
+  final photos = <Media>[];
+  for (final s in p.shots) {
+    if (!s.media.isVideo && !p.prepared.containsKey(s.media) && !photos.any((m) => identical(m, s.media))) {
+      photos.add(s.media);
+    }
+  }
   for (var i = 0; i < photos.length; i++) {
     onStep('Préparation des photos (${i + 1}/${photos.length})', (i + 1) / photos.length);
-    final out = '${work.path}/img_${i.toString().padLeft(3, '0')}.jpg';
-    await NativeEngine.prepareImage(col.uris[photos[i]]!, out, w, h);
-    prepared[photos[i]] = out;
+    final out = '$work/img_${p.prepared.length.toString().padLeft(4, '0')}.jpg';
+    await NativeEngine.prepareImage(p.uris[photos[i]]!, out, w, h);
+    p.prepared[photos[i]] = out;
   }
 
-  // 8. titre
-  final titlePath = '${work.path}/title.png';
-  await renderTitlePng(titlePath, w, h, title, dates);
+  // 2. titre sur le premier plan, textes ajoutés sur les plans
+  final overlays = <Map<String, Object?>>[];
+  final title = p.title.trim();
+  if (title.isNotEmpty || p.dates.trim().isNotEmpty) {
+    final path = '$work/title.png';
+    await renderTitlePng(path, w, h, title, p.dates.trim());
+    overlays.add({'path': path, 'start': 0, 'frames': math.min(fr.first, (4.5 * fps).toInt()), 'fade': (0.4 * fps).round()});
+  }
+  for (var i = 0; i < p.shots.length; i++) {
+    final c = p.shots[i].caption;
+    if (c == null || c.text.trim().isEmpty) continue;
+    final path = '$work/text_$i.png';
+    await renderCaptionPng(path, w, h, c.text.trim(), c.pos.index);
+    overlays.add({'path': path, 'start': firsts[i], 'frames': fr[i], 'fade': (0.3 * fps).round()});
+  }
 
-  // 9. carte animée
+  // 3. carte animée
   MapRender? map;
-  if (items.isNotEmpty) {
+  if (p.hasMap) {
+    final dir = Directory('$work/map');
+    if (dir.existsSync()) dir.deleteSync(recursive: true);
     map = await renderMap(
-      items: items,
+      items: p.mapItems,
       w: w,
       h: h,
-      frames: plan.nframes.last,
-      dir: '${work.path}/map',
+      frames: fr.last,
+      dir: dir.path,
       tileCache: Directory('${cache.path}/tiles'),
-      tileUrl: s.tileUrl,
-      attribution: s.attribution,
-      userAgent: 'Escale/0.3 (appli perso)',
-      onProgress: (p) => onStep('Dessin de la carte', p),
+      tileUrl: p.settings.tileUrl,
+      attribution: p.settings.attribution,
+      userAgent: 'Escale/0.4 (appli perso)',
+      onProgress: (v) => onStep('Dessin de la carte', v),
     );
   }
 
-  // 10. timeline
+  // 4. timeline
   final shots = <Map<String, Object?>>[];
   final hud = <Map<String, Object?>>[];
-  final used = Map<Media, int>.identity();
-  var frame = 0;
-  var mapStart = -1;
-  for (var i = 0; i < plan.shots.length; i++) {
-    final m = plan.shots[i];
-    final n = plan.nframes[i];
-    if (m == null) {
-      mapStart = frame;
-      shots.add({'type': 'image', 'path': map!.basePath, 'frames': n});
-    } else if (!m.isVideo) {
-      shots.add({'type': 'image', 'path': prepared[m], 'frames': n});
-    } else {
-      final k = used[m] ?? 0;
-      used[m] = k + 1;
-      var st = starts[m]![k];
-      final out = n / fps;
-      var speed = 1 / plan.slow[m]!;
-      var src = out * speed;
-      final avail = m.duration - 0.05;
-      if (src > avail) {                                  // clip trop court : léger ralenti
-        src = math.max(0.1, avail);
-        st = 0;
-        speed = src / out;
-      } else if (st + src > avail) {
-        st = math.max(0, avail - src);
-      }
-      shots.add({'type': 'video', 'uri': col.uris[m], 'start': st, 'duration': src, 'speed': speed, 'frames': n});
-      final tel = m.tel;
-      if (s.hud && tel != null && tel.gps.length > 1) {
-        hud.add({
-          'start': frame,
-          'values': [
-            for (var j = 0; j < n; j++)
-              if (tel.at(st + j / fps * speed) case (final kmh, final alt)) _hud(kmh, alt)
-          ],
-        });
-      }
+  for (var i = 0; i < p.shots.length; i++) {
+    final s = p.shots[i];
+    final m = s.media;
+    final n = fr[i];
+    if (!m.isVideo) {
+      shots.add({'type': 'image', 'path': p.prepared[m], 'frames': n});
+      continue;
     }
-    frame += n;
+    final c = cuts[i]!;
+    shots.add({'type': 'video', 'uri': p.uris[m], 'start': c.start, 'duration': c.src, 'speed': c.speed, 'frames': n});
+    final tel = m.tel;
+    if (s.hud && tel != null && tel.gps.length > 1) {
+      hud.add({
+        'start': firsts[i],
+        'values': [
+          for (var j = 0; j < n; j++)
+            if (tel.at(c.start + j / fps * c.speed) case (final kmh, final alt)) _hud(kmh, alt) else ''
+        ],
+      });
+    }
   }
-  final out = '${work.path}/montage.mp4';
+  if (map != null) shots.add({'type': 'image', 'path': map.basePath, 'frames': fr.last});
+  final total = firsts.last;
   final timeline = <String, Object?>{
     'width': w,
     'height': h,
     'fps': fps,
-    'output': out,
-    'music': musicUri,
-    'totalFrames': frame,
+    'output': '$work/montage.mp4',
+    'music': p.musicUri,
+    'musicStart': p.musicStart,
+    'totalFrames': total,
     'fadeVideo': 1.5,
     'fadeAudio': 2.5,
     'shots': shots,
-    'title': {'path': titlePath, 'frames': math.min(plan.nframes.first, (4.5 * fps).toInt()), 'fade': (0.4 * fps).round()},
+    'overlays': overlays,
     'hud': hud,
-    if (map != null) 'map': {'start': mapStart, 'dir': map.framesDir, 'count': map.frameCount},
+    if (map != null) 'map': {'start': firsts[p.shots.length], 'dir': map.framesDir, 'count': map.frameCount},
   };
 
-  // 11. rendu natif puis galerie
-  final path = await NativeEngine.render(timeline, (p) => onStep('Encodage de la vidéo', p));
-  final first = pool.first.ts;
+  // 5. rendu natif puis galerie
+  final path = await NativeEngine.render(timeline, (v) => onStep('Encodage de la vidéo', v));
+  final first = p.shots.map((s) => s.media.ts).reduce(math.min);
   final d = DateTime.fromMillisecondsSinceEpoch((first * 1000).round());
-  final safe = title.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+  final safe = (title.isEmpty ? 'Escale' : title).replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
   final name = '${d.year}-${d.month.toString().padLeft(2, '0')} - $safe.mp4';
   final uri = await NativeEngine.saveToGallery(path, name);
   note('Montage enregistré : ${Platform.isIOS ? 'album Montages' : 'Films/Montages'}/$name');

@@ -252,6 +252,50 @@ final class MediaEngine {
     }
   }
 
+  // MARK: aperçu de la timeline
+
+  /// Images JPEG d'un extrait (côté ≤ maxSide, orientées, SDR), une tous les 1/fps s, écrites
+  /// dans out/f_000.jpg… → nombre d'images. Image manquante : la précédente.
+  func videoPreview(
+    uri: String, out: String, start: Double, duration: Double, fps: Int, maxSide: Int
+  ) async throws -> Int {
+    let asset = try await avAsset(uri)
+    let dir = URL(fileURLWithPath: out, isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let gen = AVAssetImageGenerator(asset: asset)
+    gen.appliesPreferredTrackTransform = true
+    gen.maximumSize = CGSize(width: maxSide, height: maxSide)
+    let tol = CMTime(seconds: 0.5 / Double(max(1, fps)), preferredTimescale: 600)
+    gen.requestedTimeToleranceBefore = tol
+    gen.requestedTimeToleranceAfter = tol
+    let n = max(1, Int((duration * Double(fps)).rounded(.up)))
+    let times = (0..<n).map {
+      NSValue(time: CMTime(seconds: start + Double($0) / Double(fps), preferredTimescale: 600))
+    }
+    let images = Box<[Int: CGImage]>([:])
+    func index(_ t: CMTime) -> Int { Int(((t.seconds - start) * Double(fps)).rounded()) }
+    let lock = NSLock()
+    let pending = Box(n)
+    try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+      gen.generateCGImagesAsynchronously(forTimes: times) { requested, image, _, _, _ in
+        lock.lock()
+        if let image { images.value[index(requested)] = image }
+        pending.value -= 1
+        let done = pending.value == 0
+        lock.unlock()
+        if done { cont.resume() }
+      }
+    }
+    var last: CGImage?
+    for i in 0..<n {
+      guard let cg = images.value[i] ?? last else { continue }
+      last = cg
+      let file = dir.appendingPathComponent(String(format: "f_%03ld.jpg", i))
+      try UIImage(cgImage: cg).jpegData(compressionQuality: 0.8)?.write(to: file)
+    }
+    return n
+  }
+
   // MARK: photos
 
   /// Photo prête pour le montage : orientation, contraste auto, fond flou + photo entière

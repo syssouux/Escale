@@ -4,6 +4,8 @@ import 'engine/collect.dart';
 import 'engine/native.dart';
 import 'engine/pipeline.dart';
 import 'engine/tiles.dart';
+import 'ui/services.dart';
+import 'ui/timeline_page.dart';
 
 void main() => runApp(const MontageApp());
 
@@ -43,7 +45,8 @@ class _HomePageState extends State<HomePage> {
   String _step = '';
   double? _progress;
   final _log = <String>[];
-  MontageResult? _result;
+  Project? _project;
+  final _services = NativeTimelineServices();
 
   @override
   void initState() {
@@ -86,12 +89,12 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       _busy = true;
       _log.clear();
-      _result = null;
+      _project = null;
       _step = 'Préparation…';
       _progress = null;
     });
     try {
-      final r = await buildMontage(
+      final p = await analyseTrip(
         source: _source!,
         selection: _selection,
         range: _range,
@@ -114,12 +117,19 @@ class _HomePageState extends State<HomePage> {
           });
         },
       );
-      setState(() => _result = r);
+      setState(() => _project = p);
+      _openTimeline();
     } catch (e) {
       setState(() => _log.add('Erreur : $e'));
     } finally {
       setState(() => _busy = false);
     }
+  }
+
+  void _openTimeline() {
+    final p = _project;
+    if (p == null) return;
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => TimelinePage(project: p, services: _services)));
   }
 
   String _fmt(DateTime d) => '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
@@ -234,7 +244,7 @@ class _HomePageState extends State<HomePage> {
                       const SizedBox(height: 16),
                       FilledButton.icon(
                         icon: const Icon(Icons.movie_creation_outlined),
-                        label: const Text('Créer le montage'),
+                        label: const Text('Analyser et monter'),
                         onPressed: _busy || _source == null || _music == null ? null : _run,
                       ),
                       if (_busy) ...[
@@ -247,12 +257,12 @@ class _HomePageState extends State<HomePage> {
                         const SizedBox(height: 16),
                         for (final l in _log) Padding(padding: const EdgeInsets.only(bottom: 4), child: Text('• $l')),
                       ],
-                      if (_result != null) ...[
+                      if (_project != null && !_busy) ...[
                         const SizedBox(height: 8),
                         OutlinedButton.icon(
-                          icon: const Icon(Icons.play_arrow),
-                          label: const Text('Voir le montage'),
-                          onPressed: () => NativeEngine.openVideo(_result!.galleryUri),
+                          icon: const Icon(Icons.view_timeline_outlined),
+                          label: const Text('Rouvrir la timeline'),
+                          onPressed: _openTimeline,
                         ),
                       ],
                     ],

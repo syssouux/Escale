@@ -85,4 +85,25 @@ class NativeEngine {
       (await _ch.invokeMethod<String>('saveToGallery', {'path': path, 'name': name}))!;
 
   static Future<void> openVideo(String uri) => _ch.invokeMethod('openVideo', {'uri': uri});
+
+  /// Aperçu d'un extrait : images JPEG (côté ≤ [maxSide]) tous les 1/fps s de [start] à
+  /// [start] + [duration], écrites dans [outDir]/f_000.jpg… → nombre d'images.
+  static Future<int> videoPreview(String uri, String outDir, double start, double duration,
+          {int fps = 6, int maxSide = 360}) async =>
+      await _ch.invokeMethod<int>('videoPreview', {
+        'uri': uri,
+        'out': outDir,
+        'start': start,
+        'duration': duration,
+        'fps': fps,
+        'maxSide': maxSide,
+      }) ??
+      0;
+
+  /// Lecture de la musique pour l'aperçu, à partir de [at] secondes du morceau.
+  static Future<void> musicPlay(String uri, double at) => _ch.invokeMethod('musicPlay', {'uri': uri, 'at': at});
+  static Future<void> musicPause() => _ch.invokeMethod('musicPause');
+
+  /// Position de lecture (s, temps du morceau).
+  static Future<double> musicPosition() async => (await _ch.invokeMethod<num>('musicPosition'))?.toDouble() ?? 0;
 }

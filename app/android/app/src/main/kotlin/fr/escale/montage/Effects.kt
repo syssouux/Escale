@@ -179,16 +179,36 @@ private class BlurFillProgram(private val outW: Int, private val outH: Int, useH
 
 // ───────────────────────── calques (temps absolu de la vidéo finale)
 
-/** Carton titre en fondu sur le premier plan. */
+/**
+ * Calque plein cadre (titre, texte d'un plan) affiché de [start] à [start] + [frames], avec
+ * fondu d'entrée et de sortie. L'image n'est chargée que pendant son affichage.
+ */
 @UnstableApi
-class TitleOverlay(path: String, private val frames: Int, private val fade: Int, private val fps: Int) : BitmapOverlay() {
-    private val bmp: Bitmap = BitmapFactory.decodeFile(path)
+class TextOverlay(
+    private val path: String,
+    private val start: Int,
+    private val frames: Int,
+    private val fade: Int,
+    private val fps: Int,
+) : BitmapOverlay() {
+    private val empty = transparent()
+    private var bmp: Bitmap? = null
 
-    override fun getBitmap(presentationTimeUs: Long): Bitmap = bmp
+    private fun local(presentationTimeUs: Long) = frameOf(presentationTimeUs, fps) - start
+
+    override fun getBitmap(presentationTimeUs: Long): Bitmap {
+        val j = local(presentationTimeUs)
+        if (j < 0 || j >= frames) {
+            bmp = null                       // libérée par le ramasse-miettes (Media3 peut la tenir)
+            return empty
+        }
+        return bmp ?: BitmapFactory.decodeFile(path).also { bmp = it }
+    }
 
     override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
-        val j = frameOf(presentationTimeUs, fps)
-        val a = if (j >= frames) 0f else min(1f, min(j.toFloat() / fade, (frames - j).toFloat() / fade)).coerceAtLeast(0f)
+        val j = local(presentationTimeUs)
+        val f = maxOf(1, fade).toFloat()
+        val a = if (j < 0 || j >= frames) 0f else min(1f, min((j + 1) / f, (frames - j) / f)).coerceAtLeast(0f)
         return StaticOverlaySettings.Builder().setAlphaScale(a).build()
     }
 }

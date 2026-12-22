@@ -97,9 +97,16 @@ class Renderer(private val ctx: Context) {
             frame += n
         }
 
+        // départ choisi dans la timeline ; le fondu de sortie compte depuis ce départ
+        val musicStartUs = ((args["musicStart"] as? Number)?.toDouble() ?: 0.0).let { (it * 1e6).toLong() }
         val music = MediaItem.Builder()
             .setUri(Uri.parse(args["music"] as String))
-            .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setEndPositionUs(totalUs).build())
+            .setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionUs(musicStartUs)
+                    .setEndPositionUs(musicStartUs + totalUs)
+                    .build(),
+            )
             .build()
         val fadeAudio = (args["fadeAudio"] as Number).toDouble()
         val musicItem = EditedMediaItem.Builder(music)
@@ -108,8 +115,14 @@ class Renderer(private val ctx: Context) {
             .build()
 
         val overlays = ImmutableList.builder<TextureOverlay>()
-        (args["title"] as? Map<*, *>)?.let {
-            overlays.add(TitleOverlay(it["path"] as String, (it["frames"] as Number).toInt(), (it["fade"] as Number).toInt(), fps))
+        for (o in (args["overlays"] as? List<*>).orEmpty()) {             // titre, textes des plans
+            o as Map<*, *>
+            overlays.add(
+                TextOverlay(
+                    o["path"] as String, (o["start"] as Number).toInt(), (o["frames"] as Number).toInt(),
+                    (o["fade"] as Number).toInt(), fps,
+                ),
+            )
         }
         val hud = (args["hud"] as? List<*>).orEmpty().map { e ->
             e as Map<*, *>

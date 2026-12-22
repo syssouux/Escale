@@ -24,6 +24,11 @@ App Store and Google Play.
   with GPS outliers filtered (configurable jump threshold). Tile providers: Stadia Maps
   (default), MapTiler, Thunderforest, or OpenStreetMap for personal use.
 - **Optional hand-picked album**: preselect your favourite shots; everything still feeds the map.
+- **Timeline editor before export**: preview cut to the music (thumbnails and low-res clips),
+  then lengthen or shorten shots by beats or bars, remove, insert or replace a shot (any media
+  of the trip, culled photos included), drag to reorder, pick the passage of a video on its
+  shake curve, add text on any shot, toggle the GoPro overlay per shot, edit the title and
+  dates, set the map duration and where the song starts. Every cut stays on a beat.
 - **Title card** with the trip dates ("June – July 2020"), blurred background behind portrait
   shots, slow motion for high frame rate clips, 25 or 30 fps output chosen from the footage.
 
@@ -61,7 +66,10 @@ montage_core/                pure Dart core, no dependencies
 app/                         Flutter app
   lib/main.dart                screen: trip album, preselection, dates, song, title, options
   lib/engine/collect.dart      gallery media: dates, GPS, GoPro telemetry, quality
-  lib/engine/pipeline.dart     full pipeline → timeline JSON for the native renderer
+  lib/engine/pipeline.dart     analysis → editable project; export → timeline JSON for the native renderer
+  lib/engine/project.dart      editable project: shots measured in beats, edits, video passages
+  lib/ui/timeline_page.dart    timeline editor with music preview
+  lib/ui/timeline_sheets.dart  media picker, video passage, text on a shot
   lib/engine/render_title.dart title card (dart:ui)
   lib/engine/render_map.dart   map tiles + animated route (dart:ui)
   lib/engine/tiles.dart        tile providers and API keys
@@ -137,7 +145,8 @@ To rebuild the reference data after changing the Python tool:
 python tools/make_fixtures.py tools/ref montage_core/test/fixtures
 ```
 
-App tests (title card, map rendering, frame rate choice, tile providers, isolates):
+App tests (title card, text overlays, map rendering, frame rate choice, tile providers,
+isolates, the editable project, and the timeline screen driven with fake native services):
 
 ```
 cd app

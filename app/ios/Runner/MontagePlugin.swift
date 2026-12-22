@@ -1,3 +1,4 @@
+import AVFoundation
 import AVKit
 import Flutter
 import UIKit
@@ -9,6 +10,8 @@ final class MontagePlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UIDocu
   private let engine = MediaEngine()
   private var progressSink: FlutterEventSink?
   private var pendingPick: FlutterResult?
+  private var player: AVAudioPlayer?
+  private var playerUri: String?
 
   static func register(with registrar: FlutterPluginRegistrar) {
     let instance = MontagePlugin()
@@ -92,6 +95,24 @@ final class MontagePlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UIDocu
         }
         return nil
       }
+    case "videoPreview":
+      run(result) {
+        try await engine.videoPreview(
+          uri: Args.str(a, "uri"), out: Args.str(a, "out"), start: Args.dbl(a, "start"),
+          duration: Args.dbl(a, "duration"), fps: Args.int(a, "fps"), maxSide: Args.int(a, "maxSide"))
+      }
+    case "musicPlay":
+      do {
+        try musicPlay(Args.str(a, "uri"), at: Args.dbl(a, "at"))
+        result(nil)
+      } catch {
+        result(FlutterError(code: "music", message: error.localizedDescription, details: nil))
+      }
+    case "musicPause":
+      player?.pause()
+      result(nil)
+    case "musicPosition":
+      result(player?.currentTime ?? 0)
     default:
       result(FlutterMethodNotImplemented)
     }
@@ -108,6 +129,19 @@ final class MontagePlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UIDocu
         DispatchQueue.main.async { result(FlutterError(code: "engine", message: message, details: nil)) }
       }
     }
+  }
+
+  /// Aperçu de la timeline : la musique depuis [at] secondes du morceau.
+  private func musicPlay(_ uri: String, at: Double) throws {
+    if player == nil || playerUri != uri {
+      try? AVAudioSession.sharedInstance().setCategory(.playback)
+      try? AVAudioSession.sharedInstance().setActive(true)
+      player = try AVAudioPlayer(contentsOf: MediaEngine.fileURL(uri))
+      player?.prepareToPlay()
+      playerUri = uri
+    }
+    player?.currentTime = max(0, at)
+    player?.play()
   }
 
   // MARK: choix de la musique
