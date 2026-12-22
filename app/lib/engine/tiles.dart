@@ -6,6 +6,8 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
+import '../l10n.dart';
+
 class TileProvider {
   final String id;
   final String name;
@@ -24,11 +26,11 @@ class TileProvider {
 const kTileProviders = <TileProvider>[
   TileProvider(
     'osm',
-    'OpenStreetMap (usage perso)',
+    'OpenStreetMap',
     'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
     '© OpenStreetMap contributors',
     needsKey: false,
-    note: 'Interdit dans une appli publiée à fort usage',
+    note: 'personal',
   ),
   TileProvider(
     'stadia_outdoors',
@@ -69,18 +71,36 @@ TileProvider tileProvider(String id) =>
 /// Fond par défaut : Stadia Maps « Outdoors » (relief, sentiers). Sans clé : OpenStreetMap.
 const kDefaultProvider = 'stadia_outdoors';
 
+/// Clé Stadia Maps intégrée à la compilation (--dart-define=STADIA_API_KEY=…), pour une appli
+/// publiée : les utilisateurs n'ont rien à saisir. Absente du dépôt.
+const kBuiltInStadiaKey = String.fromEnvironment('STADIA_API_KEY');
+
+/// Note affichée sous le choix du fournisseur.
+String providerNote(TileProvider p) => p.note == 'personal'
+    ? tr('Serveurs publics : usage personnel occasionnel seulement', 'Public servers: occasional personal use only')
+    : p.note;
+
 class MapPrefs {
   String providerId;
   final Map<String, String> keys;
   MapPrefs(this.providerId, this.keys);
 
   TileProvider get provider => tileProvider(providerId);
-  String get key => keys[provider.id.split('_').first] ?? '';
-  set key(String v) => keys[provider.id.split('_').first] = v;
+  String get _family => provider.id.split('_').first;
 
-  /// Fournisseur utilisable : sans clé requise, ou clé saisie ; sinon repli sur OSM.
-  TileProvider get effective => !provider.needsKey || key.isNotEmpty ? provider : kTileProviders.first;
-  String get effectiveUrl => effective.urlWithKey(key);
+  /// Clé saisie par l'utilisateur pour ce fournisseur.
+  String get key => keys[_family] ?? '';
+  set key(String v) => keys[_family] = v;
+
+  /// Clé intégrée à l'appli pour ce fournisseur (Stadia), ou vide.
+  String get builtInKey => _family == 'stadia' ? kBuiltInStadiaKey : '';
+
+  /// Clé utilisée : celle de l'utilisateur, sinon celle de l'appli.
+  String get usedKey => key.isNotEmpty ? key : builtInKey;
+
+  /// Fournisseur utilisable : sans clé requise, ou clé disponible ; sinon repli sur OSM.
+  TileProvider get effective => !provider.needsKey || usedKey.isNotEmpty ? provider : kTileProviders.first;
+  String get effectiveUrl => effective.urlWithKey(usedKey);
 
   static Future<File> _file() async => File('${(await getApplicationSupportDirectory()).path}/carte.json');
 

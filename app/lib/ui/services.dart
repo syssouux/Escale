@@ -10,7 +10,9 @@ import 'package:montage_core/montage_core.dart';
 import 'package:photo_manager/photo_manager.dart';
 
 import '../engine/collect.dart' show StepCallback;
+import '../engine/live.dart';
 import '../engine/native.dart';
+import '../engine/store.dart';
 import '../engine/pipeline.dart';
 
 abstract class TimelineServices {
@@ -31,6 +33,12 @@ abstract class TimelineServices {
 
   Future<MontageResult> export(Project p, StepCallback onStep);
   Future<void> openVideo(String uri);
+
+  /// Vidéo d'une photo animée (extraite une fois), ou null si la photo est fixe.
+  Future<LiveVideo?> live(Project p, Media photo);
+
+  /// Enregistre le projet (pour le rouvrir sans refaire l'analyse).
+  Future<void> save(Project p);
 }
 
 /// Images par seconde de clip dans les aperçus.
@@ -52,7 +60,7 @@ class NativeTimelineServices implements TimelineServices {
     final key = '${m.id}|${c.start.toStringAsFixed(2)}|${c.src.toStringAsFixed(2)}';
     return _clips[key] ??= _serial(() async {
       final dir = '${p.workDir}/preview/${key.hashCode.toUnsigned(32).toRadixString(16)}';
-      final uri = p.uris[m];
+      final uri = p.uriOf(m);
       if (uri == null) return <String>[];
       final n = await NativeEngine.videoPreview(uri, dir, c.start, c.src, fps: kPreviewFps);
       return [
@@ -92,4 +100,13 @@ class NativeTimelineServices implements TimelineServices {
 
   @override
   Future<void> openVideo(String uri) => NativeEngine.openVideo(uri);
+
+  @override
+  Future<LiveVideo?> live(Project p, Media photo) async {
+    final store = await ProjectStore.open();
+    return liveVideoOf(p, photo, store.projectDir(p.id));
+  }
+
+  @override
+  Future<void> save(Project p) async => (await ProjectStore.open()).save(p);
 }

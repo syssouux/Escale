@@ -11,6 +11,7 @@ import 'package:montage_core/montage_core.dart';
 
 import '../engine/project.dart';
 import 'services.dart';
+import '../l10n.dart';
 
 String fmtTime(double s) {
   final t = s.isFinite ? s.round().clamp(0, 359999) : 0;
@@ -96,7 +97,7 @@ class _MediaGridState extends State<_MediaGrid> {
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-          child: Text('Choisir un média (${list.length})', style: Theme.of(context).textTheme.titleMedium),
+          child: Text(tr('Choisir un média (${list.length})', 'Choose a photo or video (${list.length})'), style: Theme.of(context).textTheme.titleMedium),
         ),
         Expanded(
           child: LayoutBuilder(builder: (context, box) {
@@ -133,7 +134,7 @@ class _MediaGridState extends State<_MediaGrid> {
                               ),
                               if (m.isVideo) _badge(Alignment.bottomRight, '▶ ${fmtTime(m.duration)}'),
                               if (used > 0) _badge(Alignment.topRight, used > 1 ? '×$used' : '✓'),
-                              if (p.culled.contains(m)) _badge(Alignment.topLeft, 'écartée'),
+                              if (p.culled.contains(m)) _badge(Alignment.topLeft, tr('écartée', 'culled')),
                             ],
                           ),
                         ),
@@ -249,8 +250,9 @@ class _PassageSheetState extends State<_PassageSheet> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text('Passage de la vidéo', style: Theme.of(context).textTheme.titleMedium),
-          Text('${_start.toStringAsFixed(1)} s → ${(_start + _len).toStringAsFixed(1)} s, sur ${fmtTime(m.duration)}'),
+          Text(tr('Passage de la vidéo', 'Video passage'), style: Theme.of(context).textTheme.titleMedium),
+          Text(tr('${_start.toStringAsFixed(1)} s → ${(_start + _len).toStringAsFixed(1)} s, sur ${fmtTime(m.duration)}',
+              '${_start.toStringAsFixed(1)} s → ${(_start + _len).toStringAsFixed(1)} s, of ${fmtTime(m.duration)}')),
           const SizedBox(height: 8),
           ConstrainedBox(
             constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.3),
@@ -296,7 +298,9 @@ class _PassageSheetState extends State<_PassageSheet> {
             }),
           ),
           Text(
-            cost == null ? 'Analyse du tremblement en cours…' : 'Plus la courbe est basse, plus l\'image est stable.',
+            cost == null
+                ? tr('Analyse du tremblement en cours…', 'Measuring camera shake…')
+                : tr('Plus la courbe est basse, plus l\'image est stable.', 'The lower the curve, the steadier the image.'),
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 8),
@@ -304,12 +308,12 @@ class _PassageSheetState extends State<_PassageSheet> {
             children: [
               TextButton(
                 onPressed: () => Navigator.pop(context, const PassageChoice(true, 0)),
-                child: const Text('Automatique'),
+                child: Text(tr('Automatique', 'Automatic')),
               ),
               const Spacer(),
               FilledButton(
                 onPressed: () => Navigator.pop(context, PassageChoice(false, _start)),
-                child: const Text('Valider'),
+                child: Text(tr('Valider', 'Done')),
               ),
             ],
           ),
@@ -382,7 +386,7 @@ Future<Caption?> editCaption(BuildContext context, Caption? current) {
     context: context,
     builder: (context) => StatefulBuilder(
       builder: (context, setLocal) => AlertDialog(
-        title: const Text('Texte sur le plan'),
+        title: Text(tr('Texte sur le plan', 'Text on the shot')),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -391,14 +395,14 @@ Future<Caption?> editCaption(BuildContext context, Caption? current) {
               autofocus: true,
               minLines: 1,
               maxLines: 3,
-              decoration: const InputDecoration(hintText: 'Ex. : Sommet du Quiraing'),
+              decoration: InputDecoration(hintText: tr('Ex. : Sommet du Quiraing', 'E.g. Top of the Quiraing')),
             ),
             const SizedBox(height: 12),
             SegmentedButton<TextPos>(
-              segments: const [
-                ButtonSegment(value: TextPos.top, label: Text('Haut')),
-                ButtonSegment(value: TextPos.center, label: Text('Centre')),
-                ButtonSegment(value: TextPos.bottom, label: Text('Bas')),
+              segments: [
+                ButtonSegment(value: TextPos.top, label: Text(tr('Haut', 'Top'))),
+                ButtonSegment(value: TextPos.center, label: Text(tr('Centre', 'Middle'))),
+                ButtonSegment(value: TextPos.bottom, label: Text(tr('Bas', 'Bottom'))),
               ],
               selected: {pos},
               onSelectionChanged: (v) => setLocal(() => pos = v.first),
@@ -407,8 +411,8 @@ Future<Caption?> editCaption(BuildContext context, Caption? current) {
         ),
         actions: [
           if (current != null)
-            TextButton(onPressed: () => Navigator.pop(context, Caption('')), child: const Text('Supprimer')),
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Annuler')),
+            TextButton(onPressed: () => Navigator.pop(context, Caption('')), child: Text(tr('Supprimer', 'Delete'))),
+          TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('Annuler', 'Cancel'))),
           FilledButton(onPressed: () => Navigator.pop(context, Caption(ctrl.text, pos)), child: const Text('OK')),
         ],
       ),

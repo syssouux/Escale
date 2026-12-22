@@ -8,6 +8,12 @@
 #  ios-testflight  signe avec le compte Apple Developer et envoie l'appli sur TestFlight
 #                  (testeurs internes : pas de validation Apple). Demande une clé d'API
 #                  App Store Connect enregistrée dans Codemagic sous le nom « Montage ».
+#
+#  android-release paquet AAB signé pour le Play Store. Demande la clé de signature
+#                  téléversée dans Codemagic sous le nom « escale_upload ».
+#
+# Clé Stadia Maps intégrée (facultative) : variable STADIA_API_KEY dans le groupe
+# « escale_secrets » (Codemagic → Environment variables). Sans elle, l'appli demande une clé.
 
 workflows:
   ios-verif:
@@ -53,6 +59,8 @@ workflows:
       flutter: 3.50.3
       xcode: latest
       cocoapods: default
+      groups:
+        - escale_secrets
       ios_signing:
         distribution_type: app_store
         bundle_identifier: fr.escale.montage
@@ -69,6 +77,7 @@ workflows:
         script: |
           cd app
           flutter build ipa --release --build-number=$BUILD_NUMBER \
+            --dart-define=STADIA_API_KEY=${STADIA_API_KEY:-} \
             --export-options-plist=/Users/builder/export_options.plist
     artifacts:
       - app/build/ios/ipa/*.ipa
@@ -76,3 +85,40 @@ workflows:
     publishing:
       app_store_connect:
         auth: integration
+
+  android-release:
+    name: Android – AAB signé (Play Store)
+    max_build_duration: 60
+    instance_type: linux_x2
+    environment:
+      flutter: 3.50.3
+      groups:
+        - escale_secrets
+      android_signing:
+        - escale_upload
+    scripts:
+      - name: Tests du cœur Dart (montage_core)
+        script: |
+          cd montage_core
+          dart pub get
+          dart run test/run_all.dart
+      - name: Tests de l'appli
+        script: |
+          cd app
+          flutter pub get
+          flutter test
+      - name: Clé de signature (fournie par Codemagic)
+        script: |
+          cat > app/android/key.properties <<EOF
+          storePassword=$CM_KEYSTORE_PASSWORD
+          keyPassword=$CM_KEY_PASSWORD
+          keyAlias=$CM_KEY_ALIAS
+          storeFile=$CM_KEYSTORE_PATH
+          EOF
+      - name: Paquet AAB signé
+        script: |
+          cd app
+          flutter build appbundle --release --build-number=$BUILD_NUMBER \
+            --dart-define=STADIA_API_KEY=${STADIA_API_KEY:-}
+    artifacts:
+      - app/build/app/outputs/bundle/release/*.aab

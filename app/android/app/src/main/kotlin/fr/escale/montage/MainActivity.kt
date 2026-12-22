@@ -1,7 +1,10 @@
 package fr.escale.montage
 
 import android.app.Activity
+import android.Manifest
 import android.content.Intent
+import android.os.Build
+import android.content.pm.PackageManager
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Handler
@@ -62,13 +65,30 @@ class MainActivity : FlutterActivity() {
                     null
                 }
                 "render" -> try {
+                    // l'export continue si l'appli passe en arrière-plan (service de premier plan)
+                    if (Build.VERSION.SDK_INT >= 33 &&
+                        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+                    }
+                    ExportService.start(this)
                     Renderer(applicationContext).render(
                         call.arguments as Map<*, *>,
-                        onProgress = { p -> progressSink?.success(p) },
-                        onDone = { path -> result.success(path) },
-                        onError = { e -> result.error("render", e.message ?: e.toString(), null) },
+                        onProgress = { p ->
+                            progressSink?.success(p)
+                            ExportService.progress(this, p)
+                        },
+                        onDone = { path ->
+                            ExportService.stop(this)
+                            result.success(path)
+                        },
+                        onError = { e ->
+                            ExportService.stop(this)
+                            result.error("render", e.message ?: e.toString(), null)
+                        },
                     )
                 } catch (e: Throwable) {
+                    ExportService.stop(this)
                     result.error("render", e.message ?: e.toString(), null)
                 }
                 "saveToGallery" -> background(result) {

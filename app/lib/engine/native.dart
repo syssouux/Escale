@@ -100,6 +100,13 @@ class NativeEngine {
       }) ??
       0;
 
+  /// iOS : vidéo d'une Live Photo écrite dans [out] → (chemin, durée, cadence), ou null.
+  static Future<(String, double, double)?> livePhoto(String uri, String out) async {
+    final r = await _ch.invokeMapMethod<String, Object?>('livePhoto', {'uri': uri, 'out': out});
+    if (r == null) return null;
+    return (r['path'] as String, (r['duration'] as num).toDouble(), (r['fps'] as num).toDouble());
+  }
+
   /// Lecture de la musique pour l'aperçu, à partir de [at] secondes du morceau.
   static Future<void> musicPlay(String uri, double at) => _ch.invokeMethod('musicPlay', {'uri': uri, 'at': at});
   static Future<void> musicPause() => _ch.invokeMethod('musicPause');

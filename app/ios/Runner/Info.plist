@@ -25,9 +25,9 @@
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Les photos et vidéos de la période choisie servent à construire le montage et la carte du voyage.</string>
+	<string>Les photos et vidéos du voyage servent au montage et à la carte. / Trip photos and videos are used for the film and the map.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Le montage terminé est enregistré dans l'album « Montages ».</string>
+	<string>Le film terminé est enregistré dans l'album « Montages ». / The finished film is saved to the “Montages” album.</string>
 	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
 	<true/>
 	<key>ITSAppUsesNonExemptEncryption</key>

@@ -24,6 +24,18 @@ final class MontageRenderer {
     let start: Double
     let speed: Double
     let duration: Double
+    var sound = false
+  }
+
+  /// Fondu enchaîné : fin prolongée du plan précédent, sous le plan qui apparaît.
+  private struct Tail {
+    let at: Int
+    let frames: Int
+    let path: String?
+    let uri: String?
+    let start: Double
+    let speed: Double
+    let duration: Double
   }
 
   /// Vidéo source prête à lire : orientation, réduction et passage HDR → SDR confiés à une
@@ -47,14 +59,19 @@ final class MontageRenderer {
       let n = Args.int(s, "frames")
       shots.append(Shot(
         first: f, frames: n, path: s["path"] as? String, uri: s["uri"] as? String,
-        start: Args.dbl(s, "start"), speed: Args.dbl(s, "speed", 1), duration: Args.dbl(s, "duration")))
+        start: Args.dbl(s, "start"), speed: Args.dbl(s, "speed", 1), duration: Args.dbl(s, "duration"),
+        sound: (s["sound"] as? Bool) ?? false))
       f += n
+    }
+    let tails = Args.list(a, "tails").map {
+      Tail(at: Args.int($0, "at"), frames: Args.int($0, "frames"), path: $0["path"] as? String,
+           uri: $0["uri"] as? String, start: Args.dbl($0, "start"), speed: Args.dbl($0, "speed", 1),
+           duration: Args.dbl($0, "duration"))
     }
 
     // vidéos sources (une fois par fichier, même s'il sert à plusieurs plans)
     var sources: [String: Source] = [:]
-    for s in shots {
-      guard let uri = s.uri, sources[uri] == nil else { continue }
+    for uri in shots.compactMap(\.uri) + tails.compactMap(\.uri) where sources[uri] == nil {
       sources[uri] = try await makeSource(uri, w: w, h: h)
     }
 
@@ -74,9 +91,32 @@ final class MontageRenderer {
       }
     }
 
+    // son d'origine des plans choisis, à leur place dans le film ; la musique s'atténue
+    var clipTrack: AVAssetTrack?
+    var ducks: [CMTimeRange] = []
+    let soundShots = shots.filter { $0.sound && $0.uri != nil }
+    if !soundShots.isEmpty, let ct = music.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+      for sh in soundShots {
+        guard let src = sources[sh.uri!]?.asset, let at = try await src.loadTracks(withMediaType: .audio).first else {
+          continue
+        }
+        let range = CMTimeRange(start: CMTime(seconds: sh.start, preferredTimescale: 600),
+                                duration: CMTime(seconds: sh.duration, preferredTimescale: 600))
+        let place = CMTime(value: CMTimeValue(sh.first), timescale: CMTimeScale(fps))
+        do {
+          try ct.insertTimeRange(range, of: at, at: place)
+          ducks.append(CMTimeRange(start: place, duration: CMTime(value: CMTimeValue(sh.frames), timescale: CMTimeScale(fps))))
+        } catch {
+          continue                                    // piste illisible : plan muet
+        }
+      }
+      if !ducks.isEmpty { clipTrack = ct }
+    }
+
     let job = Job(
-      w: w, h: h, fps: fps, total: total, out: out, shots: shots, sources: sources,
-      music: music, musicTrack: musicTrack, args: a, onProgress: onProgress)
+      w: w, h: h, fps: fps, total: total, out: out, shots: shots, tails: tails, sources: sources,
+      music: music, musicTrack: musicTrack, clipTrack: clipTrack, ducks: ducks,
+      duck: Args.dbl(a, "duck", 0.3), args: a, onProgress: onProgress)
     // boucle d'encodage synchrone, sur sa propre file (elle attend l'encodeur)
     try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
       DispatchQueue(label: "montage.render", qos: .userInitiated).async {
@@ -95,9 +135,13 @@ final class MontageRenderer {
     let w: Int, h: Int, fps: Int, total: Int
     let out: String
     let shots: [Shot]
+    let tails: [Tail]
     let sources: [String: Source]
     let music: AVAsset
     let musicTrack: AVAssetTrack?
+    let clipTrack: AVAssetTrack?
+    let ducks: [CMTimeRange]
+    let duck: Double
     let args: [String: Any]
     let onProgress: (Double) -> Void
   }
@@ -213,7 +257,7 @@ final class MontageRenderer {
       AVVideoHeightKey: h,
       AVVideoColorPropertiesKey: rec709,
       AVVideoCompressionPropertiesKey: [
-        AVVideoAverageBitRateKey: w * h >= 1920 * 1080 ? 16_000_000 : 8_000_000,
+        AVVideoAverageBitRateKey: min(50_000_000, max(8_000_000, Int(16_000_000.0 * Double(w * h) / (1920.0 * 1080.0)))),
         AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
         AVVideoExpectedSourceFrameRateKey: fps,
         AVVideoMaxKeyFrameIntervalKey: 2 * fps,
@@ -237,7 +281,8 @@ final class MontageRenderer {
     if let mt = job.musicTrack {
       let r = try AVAssetReader(asset: job.music)
       r.timeRange = CMTimeRange(start: .zero, duration: totalTime)
-      let o = AVAssetReaderAudioMixOutput(audioTracks: [mt], audioSettings: [
+      let tracks = [mt] + (job.clipTrack.map { [$0] } ?? [])
+      let o = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [
         AVFormatIDKey: kAudioFormatLinearPCM,
         AVSampleRateKey: 44100,
         AVNumberOfChannelsKey: 2,
@@ -247,11 +292,15 @@ final class MontageRenderer {
         AVLinearPCMIsNonInterleaved: false,
       ])
       let fade = CMTime(seconds: Args.dbl(a, "fadeAudio", 2.5), preferredTimescale: 600)
-      let p = AVMutableAudioMixInputParameters(track: mt)
-      p.setVolumeRamp(fromStartVolume: 1, toEndVolume: 0,
-                      timeRange: CMTimeRange(start: CMTimeSubtract(totalTime, fade), duration: fade))
+      let fadeStart = CMTimeSubtract(totalTime, fade)
       let mix = AVMutableAudioMix()
-      mix.inputParameters = [p]
+      mix.inputParameters = [
+        Self.musicVolume(track: mt, ducks: job.ducks, duck: Float(job.duck), fadeStart: fadeStart, fade: fade)
+      ] + (job.clipTrack.map { ct in
+        let p = AVMutableAudioMixInputParameters(track: ct)
+        p.setVolumeRamp(fromStartVolume: 1, toEndVolume: 0, timeRange: CMTimeRange(start: fadeStart, duration: fade))
+        return [p]
+      } ?? [])
       o.audioMix = mix
       let i = AVAssetWriterInput(mediaType: .audio, outputSettings: [
         AVFormatIDKey: kAudioFormatMPEG4AAC,
@@ -303,11 +352,24 @@ final class MontageRenderer {
     var shotIdx = -1
     var clip: ClipReader?
     var still: CIImage?
+    var tailIdx = -1
+    var tailClip: ClipReader?
+    var tailStill: CIImage?
     var audioDone = aIn == nil
     var shown = -1
-    defer { clip?.cancel() }
+    let interrupted = Flag()
+    let observer = NotificationCenter.default.addObserver(
+      forName: Notification.Name("UIApplicationDidEnterBackgroundNotification"), object: nil, queue: nil
+    ) { _ in interrupted.set() }
+    defer {
+      NotificationCenter.default.removeObserver(observer)
+      clip?.cancel()
+      tailClip?.cancel()
+    }
     do {
       while g < total || !audioDone {
+        // iOS refuse le GPU et l'encodeur aux applis en arrière-plan : on s'arrête proprement
+        if interrupted.isSet { throw InterruptedError() }
         var busy = false
         if g < total && vIn.isReadyForMoreMediaData {
           try autoreleasepool {
@@ -337,6 +399,38 @@ final class MontageRenderer {
                   ? st.transformed(by: CGAffineTransform(translationX: -st.extent.minX, y: -st.extent.minY))
                   : MediaEngine.blurFill(st, w: w, h: h)
               }
+            }
+            // fondu enchaîné : le plan apparaît sur la fin prolongée du précédent
+            if let ti = job.tails.firstIndex(where: { g >= $0.at && g < $0.at + $0.frames }) {
+              let t = job.tails[ti]
+              if ti != tailIdx {
+                tailIdx = ti
+                tailClip?.cancel()
+                tailClip = nil
+                tailStill = nil
+                if let uri = t.uri, let src = job.sources[uri] {
+                  tailClip = try ClipReader(src, start: t.start, duration: t.duration)
+                } else if let p = t.path {
+                  tailStill = CIImage(contentsOf: URL(fileURLWithPath: p))
+                }
+              }
+              var under: CIImage?
+              if let c = tailClip, let pb = c.frame(at: t.start + Double(g - t.at) / Double(fps) * t.speed) {
+                under = MediaEngine.blurFill(CIImage(cvPixelBuffer: pb), w: w, h: h)
+              } else if let st = tailStill {
+                under = st.extent.size == frameRect.size
+                  ? st.transformed(by: CGAffineTransform(translationX: -st.extent.minX, y: -st.extent.minY))
+                  : MediaEngine.blurFill(st, w: w, h: h)
+              }
+              if let u = under {
+                let alpha = Double(g - t.at + 1) / Double(max(1, t.frames))
+                img = Self.withAlpha(img, alpha).composited(over: u)
+              }
+            } else if tailIdx >= 0 {
+              tailClip?.cancel()
+              tailClip = nil
+              tailStill = nil
+              tailIdx = -1
             }
             // carte : calques dessinés par l'appli, le dernier reste affiché
             if mapStart >= 0 && g >= mapStart && mapCount > 0 {
@@ -416,6 +510,11 @@ final class MontageRenderer {
     } catch {
       aReader?.cancelReading()
       writer.cancelWriting()
+      // encodeur coupé par le passage en arrière-plan (AVError.operationInterrupted)
+      if let e = error as? AVError, e.code == .operationInterrupted { throw InterruptedError() }
+      if (error as NSError).domain == AVFoundationErrorDomain, (error as NSError).code == -11847 {
+        throw InterruptedError()
+      }
       throw error
     }
 
@@ -424,6 +523,38 @@ final class MontageRenderer {
     writer.finishWriting { done.signal() }
     done.wait()
     if writer.status != .completed { throw writer.error ?? EngineError("Encodage échoué") }
+  }
+
+  /// Volume de la musique : atténuée à [duck] pendant les plans au son d'origine (rampes de
+  /// 0,25 s, plages voisines fusionnées), puis fondu de sortie.
+  private static func musicVolume(
+    track: AVAssetTrack, ducks: [CMTimeRange], duck: Float, fadeStart: CMTime, fade: CMTime
+  ) -> AVMutableAudioMixInputParameters {
+    let p = AVMutableAudioMixInputParameters(track: track)
+    let ramp = 0.25
+    let end = fadeStart.seconds
+    var merged: [(Double, Double)] = []
+    for r in ducks.sorted(by: { $0.start.seconds < $1.start.seconds }) {
+      let a = r.start.seconds, b = r.end.seconds
+      if let last = merged.last, a - last.1 < 2 * ramp {
+        merged[merged.count - 1].1 = max(last.1, b)
+      } else {
+        merged.append((a, b))
+      }
+    }
+    func t(_ s: Double) -> CMTime { CMTime(seconds: max(0, s), preferredTimescale: 600) }
+    var level: Float = 1
+    for (a, b) in merged where a - ramp < end {
+      let down = max(0, a - ramp)
+      p.setVolumeRamp(fromStartVolume: 1, toEndVolume: duck, timeRange: CMTimeRange(start: t(down), end: t(min(a, end))))
+      level = duck
+      if b + ramp <= end {
+        p.setVolumeRamp(fromStartVolume: duck, toEndVolume: 1, timeRange: CMTimeRange(start: t(b), end: t(b + ramp)))
+        level = 1
+      }
+    }
+    p.setVolumeRamp(fromStartVolume: level, toEndVolume: 0, timeRange: CMTimeRange(start: fadeStart, duration: fade))
+    return p
   }
 
   /// Calque texte : fichier PNG plein cadre, chargé pendant son affichage seulement.
@@ -475,5 +606,26 @@ final class MontageRenderer {
     if hudCache.count > 24 { hudCache.removeAll() }
     hudCache[text] = ci
     return ci
+  }
+}
+
+/// L'export s'est arrêté parce que l'appli est passée en arrière-plan ; il peut reprendre.
+struct InterruptedError: Error {}
+
+/// Drapeau posé depuis une notification, lu par la boucle d'encodage.
+final class Flag: @unchecked Sendable {
+  private let lock = NSLock()
+  private var value = false
+
+  func set() {
+    lock.lock()
+    value = true
+    lock.unlock()
+  }
+
+  var isSet: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return value
   }
 }

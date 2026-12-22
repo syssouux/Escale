@@ -108,6 +108,8 @@ final class MontagePlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UIDocu
       } catch {
         result(FlutterError(code: "music", message: error.localizedDescription, details: nil))
       }
+    case "livePhoto":
+      run(result) { try await engine.livePhoto(uri: Args.str(a, "uri"), out: Args.str(a, "out")) }
     case "musicPause":
       player?.pause()
       result(nil)
@@ -124,6 +126,10 @@ final class MontagePlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UIDocu
       do {
         let v = try await work()
         DispatchQueue.main.async { result(v) }
+      } catch is InterruptedError {
+        DispatchQueue.main.async {
+          result(FlutterError(code: "interrupted", message: "Export interrompu : l'appli est passée en arrière-plan", details: nil))
+        }
       } catch {
         let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         DispatchQueue.main.async { result(FlutterError(code: "engine", message: message, details: nil)) }
@@ -168,12 +174,12 @@ final class MontagePlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UIDocu
       return
     }
     do {
-      // copie dans l'appli (asCopy) : on la range, en remplaçant la musique précédente
+      // copie dans l'appli (asCopy), dans son propre dossier : les projets enregistrés gardent
+      // chacun leur musique
       let fm = FileManager.default
       let dir = try MediaEngine.supportDirectory("Musique")
-      for old in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] {
-        try? fm.removeItem(at: old)
-      }
+        .appendingPathComponent(String(Int(Date().timeIntervalSince1970 * 1000)), isDirectory: true)
+      try fm.createDirectory(at: dir, withIntermediateDirectories: true)
       let dst = dir.appendingPathComponent(src.lastPathComponent)
       do {
         try fm.moveItem(at: src, to: dst)

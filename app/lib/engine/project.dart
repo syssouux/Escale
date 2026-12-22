@@ -7,6 +7,7 @@ library;
 import 'dart:math' as math;
 
 import 'package:montage_core/montage_core.dart';
+import '../l10n.dart';
 
 class MontageSettings {
   final bool vertical;
@@ -61,7 +62,48 @@ class Shot {
 
   Caption? caption;
 
-  Shot(this.media, this.beats, {this.start, this.hud = false, this.caption});
+  /// Son d'origine de la vidéo (la musique s'atténue pendant le plan).
+  bool sound;
+
+  /// Fondu enchaîné depuis le plan précédent (sinon coupe franche).
+  bool fadeIn;
+
+  /// Photo animée (Live Photo, photo animée Android) : sa vidéo remplace la photo.
+  bool live;
+
+  Shot(this.media, this.beats,
+      {this.start, this.hud = false, this.caption, this.sound = false, this.fadeIn = false, this.live = false});
+
+  Shot copy() => Shot(media, beats,
+      start: start,
+      hud: hud,
+      caption: caption == null ? null : Caption(caption!.text, caption!.pos),
+      sound: sound,
+      fadeIn: fadeIn,
+      live: live);
+}
+
+/// Vidéo d'une photo animée, extraite dans le dossier du projet.
+class LiveVideo {
+  final Media video;
+  final String uri;
+  const LiveVideo(this.video, this.uri);
+}
+
+/// État retouchable du projet, pour annuler et rétablir.
+class ProjectState {
+  final List<Shot> shots;
+  final double musicStart;
+  final List<double> beats;
+  final double mapDur;
+  final bool mapFade;
+  final String title;
+  final String dates;
+  final List<Media> dropped;
+  final int w;
+  final int h;
+  const ProjectState(this.shots, this.musicStart, this.beats, this.mapDur, this.mapFade, this.title, this.dates,
+      this.dropped, this.w, this.h);
 }
 
 /// Extrait vidéo : début et longueur dans le clip (s), vitesse de lecture (< 1 : ralenti).
@@ -74,6 +116,7 @@ class VideoCut {
 
 class Project {
   Project({
+    String? id,
     required this.music,
     required this.musicUri,
     required this.fps,
@@ -89,15 +132,21 @@ class Project {
     required this.workDir,
     required this.title,
     required this.dates,
-  }) : beats = music.beats.isEmpty ? [0] : List.of(music.beats);
+  })  : id = id ?? DateTime.now().millisecondsSinceEpoch.toRadixString(36),
+        beats = music.beats.isEmpty ? [0] : List.of(music.beats);
+
+  /// Identifiant du projet enregistré (dossier de travail, sauvegarde).
+  final String id;
 
   // ── entrées fixes
   /// Morceau entier (le départ choisi est appliqué par [shifted]).
   final MusicAnalysis music;
   final String musicUri;
   final int fps;
-  final int w;
-  final int h;
+
+  /// Définition du film (1080p ou 4K, horizontal ou vertical).
+  int w;
+  int h;
 
   /// Tous les médias du voyage, chronologiques : ceux qu'on peut insérer ou échanger.
   final List<Media> candidates;
@@ -118,6 +167,15 @@ class Project {
 
   /// Photos déjà préparées au format du film (réutilisées d'un export à l'autre).
   final prepared = Map<Media, String>.identity();
+
+  /// Vidéos des photos animées déjà extraites.
+  final liveVideos = Map<Media, LiveVideo>.identity();
+
+  /// Musique affichée dans l'accueil (nom du fichier).
+  String musicName = '';
+
+  /// Fondu enchaîné vers la carte finale.
+  bool mapFade = false;
 
   // ── retouches
   String title;
@@ -177,6 +235,56 @@ class Project {
   /// Le film tient-il dans la musique si les plans finissent au temps [end] ?
   bool fits(int end) => end <= lastBeat && timeAt(end) + (hasMap ? mapDur : 0) <= available + 1e-6;
 
+  /// Média réellement monté : la vidéo d'une photo animée si elle est choisie.
+  Media effective(Shot s) => (s.live ? liveVideos[s.media]?.video : null) ?? s.media;
+  String? uriOf(Media m) => uris[m] ?? liveVideos.values.where((l) => identical(l.video, m)).firstOrNull?.uri;
+
+  bool get isUhd => math.max(w, h) >= 3840;
+  void setResolution({required bool uhd}) {
+    final v = settings.vertical;
+    final (nw, nh) = uhd ? (v ? (2160, 3840) : (3840, 2160)) : (v ? (1080, 1920) : (1920, 1080));
+    if (nw == w && nh == h) return;
+    w = nw;
+    h = nh;
+    prepared.clear();                                     // photos à refaire à la bonne taille
+  }
+
+  /// Durée d'un fondu enchaîné vers le plan [i] (images) : un temps, au plus 0,8 s et la
+  /// moitié des deux plans. Le plan [shots.length] est la carte.
+  int fadeFrames(int i, [List<int>? fr]) {
+    if (i <= 0 || i > shots.length) return 0;
+    if (i < shots.length ? !shots[i].fadeIn : !(hasMap && mapFade)) return 0;
+    final f = fr ?? frames;
+    return math.min((math.min(period, 0.8) * fps).round(), math.min(f[i] ~/ 2, f[i - 1] ~/ 2));
+  }
+
+  /// Son d'origine possible : vidéo lue à vitesse normale.
+  bool canSound(int i) {
+    final m = effective(shots[i]);
+    if (!m.isVideo) return false;
+    final c = videoCuts()[i];
+    return c != null && (c.speed - 1).abs() < 0.02;
+  }
+
+  ProjectState snapshot() => ProjectState([for (final s in shots) s.copy()], musicStart, List.of(beats), mapDur,
+      mapFade, title, dates, List.of(dropped), w, h);
+
+  void restore(ProjectState st) {
+    shots = [for (final s in st.shots) s.copy()];
+    musicStart = st.musicStart;
+    beats = List.of(st.beats);
+    mapDur = st.mapDur;
+    mapFade = st.mapFade;
+    title = st.title;
+    dates = st.dates;
+    dropped = List.of(st.dropped);
+    if (st.w != w || st.h != h) {
+      w = st.w;
+      h = st.h;
+      prepared.clear();
+    }
+  }
+
   static bool hasTelemetry(Media m) => m.tel != null && m.tel!.gps.length > 1;
   bool hudFor(Media m) => settings.hud && hasTelemetry(m);
   int usage(Media m) => shots.where((s) => identical(s.media, m)).length;
@@ -197,18 +305,19 @@ class Project {
 
   // ── retouches : null si elle est faite, sinon la raison du refus
 
-  static const _noRoom = 'Plus de musique : raccourcis ou retire d\'abord un autre plan';
+  static String get _noRoom => tr('Plus de musique : raccourcis ou retire d\'abord un autre plan',
+      'Out of music: shorten or remove another shot first');
 
   String? resize(int i, int delta) {
     final n = shots[i].beats + delta;
-    if (n < 1) return 'Un plan dure au moins un temps';
+    if (n < 1) return tr('Un plan dure au moins un temps', 'A shot lasts at least one beat');
     if (delta > 0 && !fits(endBeat + delta)) return _noRoom;
     shots[i].beats = n;
     return null;
   }
 
   String? remove(int i) {
-    if (shots.length <= 1) return 'Le montage garde au moins un plan';
+    if (shots.length <= 1) return tr('Le montage garde au moins un plan', 'The film keeps at least one shot');
     shots.removeAt(i);
     return null;
   }
@@ -222,7 +331,7 @@ class Project {
 
   void replace(int i, Media m) {
     final old = shots[i];
-    shots[i] = Shot(m, old.beats, hud: hudFor(m), caption: old.caption);
+    shots[i] = Shot(m, old.beats, hud: hudFor(m), caption: old.caption, fadeIn: old.fadeIn);
   }
 
   void move(int from, int to) {
@@ -261,7 +370,8 @@ class Project {
     final auto = <Media, List<int>>{};
     for (var i = 0; i < shots.length; i++) {
       final s = shots[i];
-      if (s.media.isVideo && s.start == null) (auto[s.media] ??= []).add(i);
+      final m = effective(s);
+      if (m.isVideo && s.start == null) (auto[m] ??= []).add(i);
     }
     final autoStart = <int, double>{};
     for (final e in auto.entries) {
@@ -275,7 +385,7 @@ class Project {
     }
     return {
       for (var i = 0; i < shots.length; i++)
-        if (shots[i].media.isVideo) i: cutFor(shots[i].media, fr[i], shots[i].start ?? autoStart[i] ?? 0),
+        if (effective(shots[i]).isVideo) i: cutFor(effective(shots[i]), fr[i], shots[i].start ?? autoStart[i] ?? 0),
     };
   }
 
@@ -321,7 +431,8 @@ class Project {
       shots = old.$3;
       mapDur = old.$4;
       dropped = old.$5;
-      return 'Impossible de démarrer la musique ici : pas assez de musique pour les médias';
+      return tr('Impossible de démarrer la musique ici : pas assez de musique pour les médias',
+          'Cannot start the song here: not enough music left');
     }
   }
 

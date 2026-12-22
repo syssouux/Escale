@@ -13,6 +13,7 @@ import 'package:montage_core/montage_core.dart';
 import 'package:photo_manager/photo_manager.dart';
 
 import 'native.dart';
+import '../l10n.dart';
 
 typedef StepCallback = void Function(String message, double? progress);
 
@@ -20,7 +21,7 @@ class Album {
   final AssetPathEntity path;
   final int count;
   const Album(this.path, this.count);
-  String get name => path.isAll ? 'Toutes les photos et vidéos' : path.name;
+  String get name => path.isAll ? tr('Toutes les photos et vidéos', 'All photos and videos') : path.name;
 }
 
 /// Accès à la photothèque, avec la position des photos (ACCESS_MEDIA_LOCATION sur Android).
@@ -111,7 +112,7 @@ Future<Collected> collect({
   final byId = <String, Media>{};
   var k = 0;
   for (final a in all.values) {
-    onStep('Lecture des médias (${++k}/${all.length})', k / all.length);
+    onStep(tr('Lecture des médias (${++k}/${all.length})', 'Reading media ($k/${all.length})'), k / all.length);
     if (a.type != AssetType.image && a.type != AssetType.video) continue;
     // Android : content://… ; iOS : identifiant de la photothèque, résolu par le moteur natif
     // (photo_manager ne donne pas d'adresse de fichier pour les photos sur iOS)

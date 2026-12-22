@@ -8,17 +8,28 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:material_ui/material_ui.dart' show DateTimeRange;
 import 'package:montage_core/montage_core.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../l10n.dart';
 import 'collect.dart';
 import 'native.dart';
 import 'project.dart';
 import 'render_map.dart';
 import 'render_title.dart';
+import 'store.dart';
 
 export 'project.dart';
+
+/// L'export s'est arrêté parce que l'appli est passée en arrière-plan (iPhone) : il peut reprendre.
+class ExportInterrupted implements Exception {
+  const ExportInterrupted();
+  @override
+  String toString() => tr('Export interrompu : l\'appli est passée en arrière-plan',
+      'Export interrupted: the app went to the background');
+}
 
 class MontageResult {
   final String galleryUri;
@@ -63,22 +74,23 @@ Future<Project> analyseTrip({
   Album? selection,
   DateTimeRange? range,
   required String musicUri,
+  String musicName = '',
   required String title,
   MontageSettings s = const MontageSettings(),
   required StepCallback onStep,
 }) async {
   void note(String m) => onStep(m, null);
 
-  final cache = await getApplicationCacheDirectory();
-  final work = Directory('${cache.path}/montage');
-  if (work.existsSync()) work.deleteSync(recursive: true);
-  work.createSync(recursive: true);
+  final store = await ProjectStore.open();
+  final id = DateTime.now().millisecondsSinceEpoch.toRadixString(36);
+  final work = Directory(store.workDir(id))..createSync(recursive: true);
 
   // 1. médias
   final col = await collect(source: source.path, selection: selection?.path, range: range, onStep: onStep);
   if (selection != null) {
-    note('Pré-tri : ${col.pool.where((m) => m.selected).length} médias, '
-        '${col.everything.length} au total pour la carte');
+    final n = col.pool.where((m) => m.selected).length;
+    note(tr('Pré-tri : $n médias, ${col.everything.length} au total pour la carte',
+        'Hand-picked: $n items, ${col.everything.length} in all for the map'));
   }
 
   // 2. carte : tous les médias du voyage, avant tout tri
@@ -87,8 +99,11 @@ Future<Project> analyseTrip({
     final r = dropJumps(mapItems(col.everything), s.maxJumpKm);
     items = r.kept;
     final pins = items.where((p) => p.kind == PointKind.pin).length;
-    note('Carte : $pins médias localisés'
-        '${r.droppedPins + r.droppedTrackPoints > 0 ? ', ignorés (saut > ${s.maxJumpKm.round()} km) : ${r.droppedPins} média(s), ${r.droppedTrackPoints} point(s) de trace' : ''}');
+    final jumps = r.droppedPins + r.droppedTrackPoints > 0;
+    note(tr(
+      'Carte : $pins médias localisés${jumps ? ', ignorés (saut > ${s.maxJumpKm.round()} km) : ${r.droppedPins} média(s), ${r.droppedTrackPoints} point(s) de trace' : ''}',
+      'Map: $pins located items${jumps ? ', skipped (jump > ${s.maxJumpKm.round()} km): ${r.droppedPins} item(s), ${r.droppedTrackPoints} track point(s)' : ''}',
+    ));
   }
 
   // 3. tri des photos
@@ -96,20 +111,22 @@ Future<Project> analyseTrip({
   if (s.cull) {
     final c = cullPhotos(pool);
     pool = c.kept;
-    note('Tri : ${c.duplicates} photo(s) de rafale/doublon et ${c.blurred} floue(s) écartée(s)');
+    note(tr('Tri : ${c.duplicates} photo(s) de rafale/doublon et ${c.blurred} floue(s) écartée(s)',
+        'Culling: ${c.duplicates} burst/duplicate and ${c.blurred} blurry photo(s) skipped'));
   }
-  if (pool.isEmpty) throw StateError('Aucun média à monter');
+  if (pool.isEmpty) throw StateError(tr('Aucun média à monter', 'Nothing to edit'));
   final keptSet = Set<Media>.identity()..addAll(pool);
   final fps = chooseFps(pool);
-  note('Cadence : $fps images/s');
+  note(tr('Cadence : $fps images/s', 'Frame rate: $fps fps'));
 
   // 4. musique
-  onStep('Analyse de la musique…', null);
+  onStep(tr('Analyse de la musique…', 'Analysing the song…'), null);
   final pcm = await NativeEngine.decodeAudio(musicUri, '${work.path}/music.f32');
   final music = await _analyseMusicAsync(pcm);
 
   // 5. plan automatique
   final p = Project(
+    id: id,
     music: music,
     musicUri: musicUri,
     fps: fps,
@@ -126,9 +143,14 @@ Future<Project> analyseTrip({
     title: title,
     dates: monthRange([for (final m in pool) m.ts]),
   );
+  p.musicName = musicName;
   p.replan();
-  note('${music.bpm.toStringAsFixed(1)} BPM → ${p.shots.length} plans${p.hasMap ? ' + carte' : ''}');
-  if (p.dropped.isNotEmpty) note('${p.dropped.length} média(s) écarté(s) faute de place dans la musique');
+  note(tr('${music.bpm.toStringAsFixed(1)} BPM → ${p.shots.length} plans${p.hasMap ? ' + carte' : ''}',
+      '${music.bpm.toStringAsFixed(1)} BPM → ${p.shots.length} shots${p.hasMap ? ' + map' : ''}'));
+  if (p.dropped.isNotEmpty) {
+    note(tr('${p.dropped.length} média(s) écarté(s) faute de place dans la musique',
+        '${p.dropped.length} item(s) left out: not enough music'));
+  }
 
   // 6. passages vidéo : télémétrie GoPro, sinon tremblement image par image
   final videos = <Media>[];
@@ -136,7 +158,7 @@ Future<Project> analyseTrip({
     if (sh.media.isVideo && !videos.any((v) => identical(v, sh.media))) videos.add(sh.media);
   }
   for (var k = 0; k < videos.length; k++) {
-    await ensureCost(p, videos[k], onStep: onStep, label: 'Analyse du tremblement (${k + 1}/${videos.length})');
+    await ensureCost(p, videos[k], onStep: onStep, label: tr('Analyse du tremblement (${k + 1}/${videos.length})', 'Measuring shake (${k + 1}/${videos.length})'));
   }
   return p;
 }
@@ -146,9 +168,9 @@ Future<Project> analyseTrip({
 Future<void> ensureCost(Project p, Media m, {StepCallback? onStep, String? label}) async {
   if (!m.isVideo || p.cost.containsKey(m)) return;
   List<double>? cost = m.tel != null ? windowCost(m.tel!, m.duration) : null;
-  final uri = p.uris[m];
+  final uri = p.uriOf(m);
   if (cost == null && uri != null && m.duration <= kMaxShakeAnalysis) {
-    final text = '${label ?? 'Analyse du tremblement'} : ${m.name}';
+    final text = '${label ?? tr('Analyse du tremblement', 'Measuring shake')} : ${m.name}';
     onStep?.call(text, 0);
     try {
       final gray = '${p.workDir}/shake.gray';
@@ -184,12 +206,14 @@ Future<MontageResult> exportMontage(Project p, {required StepCallback onStep}) a
   // 1. photos au format du film (fond flou, orientation, contraste), gardées d'un export à l'autre
   final photos = <Media>[];
   for (final s in p.shots) {
-    if (!s.media.isVideo && !p.prepared.containsKey(s.media) && !photos.any((m) => identical(m, s.media))) {
-      photos.add(s.media);
-    }
+    final m = p.effective(s);
+    final ready = p.prepared[m];
+    if (ready != null && !File(ready).existsSync()) p.prepared.remove(m);   // cache vidé par le système
+    if (!m.isVideo && !p.prepared.containsKey(m) && !photos.any((x) => identical(x, m))) photos.add(m);
   }
   for (var i = 0; i < photos.length; i++) {
-    onStep('Préparation des photos (${i + 1}/${photos.length})', (i + 1) / photos.length);
+    onStep(tr('Préparation des photos (${i + 1}/${photos.length})', 'Preparing photos (${i + 1}/${photos.length})'),
+        (i + 1) / photos.length);
     final out = '$work/img_${p.prepared.length.toString().padLeft(4, '0')}.jpg';
     await NativeEngine.prepareImage(p.uris[photos[i]]!, out, w, h);
     p.prepared[photos[i]] = out;
@@ -225,8 +249,8 @@ Future<MontageResult> exportMontage(Project p, {required StepCallback onStep}) a
       tileCache: Directory('${cache.path}/tiles'),
       tileUrl: p.settings.tileUrl,
       attribution: p.settings.attribution,
-      userAgent: 'Escale/0.4 (appli perso)',
-      onProgress: (v) => onStep('Dessin de la carte', v),
+      userAgent: 'Escale/0.5 (Flutter; github.com/syssouux/Escale)',
+      onProgress: (v) => onStep(tr('Dessin de la carte', 'Drawing the map'), v),
     );
   }
 
@@ -235,14 +259,23 @@ Future<MontageResult> exportMontage(Project p, {required StepCallback onStep}) a
   final hud = <Map<String, Object?>>[];
   for (var i = 0; i < p.shots.length; i++) {
     final s = p.shots[i];
-    final m = s.media;
+    final m = p.effective(s);
     final n = fr[i];
     if (!m.isVideo) {
       shots.add({'type': 'image', 'path': p.prepared[m], 'frames': n});
       continue;
     }
     final c = cuts[i]!;
-    shots.add({'type': 'video', 'uri': p.uris[m], 'start': c.start, 'duration': c.src, 'speed': c.speed, 'frames': n});
+    shots.add({
+      'type': 'video',
+      'uri': p.uriOf(m),
+      'start': c.start,
+      'duration': c.src,
+      'speed': c.speed,
+      'fps': m.fps,
+      'sound': s.sound && (c.speed - 1).abs() < 0.02,
+      'frames': n,
+    });
     final tel = m.tel;
     if (s.hud && tel != null && tel.gps.length > 1) {
       hud.add({
@@ -256,6 +289,27 @@ Future<MontageResult> exportMontage(Project p, {required StepCallback onStep}) a
   }
   if (map != null) shots.add({'type': 'image', 'path': map.basePath, 'frames': fr.last});
   final total = firsts.last;
+
+  // fondus enchaînés : la fin du plan précédent continue sous le plan qui apparaît
+  final tails = <Map<String, Object?>>[];
+  for (var i = 1; i <= p.shots.length; i++) {
+    if (i == p.shots.length && map == null) break;
+    final n = p.fadeFrames(i, fr);
+    if (n <= 0) continue;
+    final prev = shots[i - 1];
+    final tail = <String, Object?>{'at': firsts[i], 'frames': n};
+    if (prev['type'] == 'image') {
+      tail.addAll({'type': 'image', 'path': prev['path']});
+    } else {
+      final m = p.effective(p.shots[i - 1]);
+      final speed = prev['speed'] as double;
+      final src = n / fps * speed;
+      var st = (prev['start'] as double) + (prev['duration'] as double);
+      if (st + src > m.duration - 0.05) st = math.max(0.0, m.duration - 0.05 - src);
+      tail.addAll({'type': 'video', 'uri': prev['uri'], 'start': st, 'duration': src, 'speed': speed, 'fps': m.fps});
+    }
+    tails.add(tail);
+  }
   final timeline = <String, Object?>{
     'width': w,
     'height': h,
@@ -267,18 +321,27 @@ Future<MontageResult> exportMontage(Project p, {required StepCallback onStep}) a
     'fadeVideo': 1.5,
     'fadeAudio': 2.5,
     'shots': shots,
+    'tails': tails,
+    'duck': 0.3,
     'overlays': overlays,
     'hud': hud,
     if (map != null) 'map': {'start': firsts[p.shots.length], 'dir': map.framesDir, 'count': map.frameCount},
   };
 
   // 5. rendu natif puis galerie
-  final path = await NativeEngine.render(timeline, (v) => onStep('Encodage de la vidéo', v));
+  final String path;
+  try {
+    path = await NativeEngine.render(timeline, (v) => onStep(tr('Encodage de la vidéo', 'Encoding the video'), v));
+  } on PlatformException catch (e) {
+    if (e.code == 'interrupted') throw const ExportInterrupted();
+    rethrow;
+  }
   final first = p.shots.map((s) => s.media.ts).reduce(math.min);
   final d = DateTime.fromMillisecondsSinceEpoch((first * 1000).round());
   final safe = (title.isEmpty ? 'Escale' : title).replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
   final name = '${d.year}-${d.month.toString().padLeft(2, '0')} - $safe.mp4';
   final uri = await NativeEngine.saveToGallery(path, name);
-  note('Montage enregistré : ${Platform.isIOS ? 'album Montages' : 'Films/Montages'}/$name');
+  note(tr('Montage enregistré : ${Platform.isIOS ? 'album Montages' : 'Films/Montages'}/$name',
+      'Film saved: ${Platform.isIOS ? 'Montages album' : 'Movies/Montages'}/$name'));
   return MontageResult(uri, name, log);
 }

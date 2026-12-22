@@ -29,6 +29,14 @@ App Store and Google Play.
   of the trip, culled photos included), drag to reorder, pick the passage of a video on its
   shake curve, add text on any shot, toggle the GoPro overlay per shot, edit the title and
   dates, set the map duration and where the song starts. Every cut stays on a beat.
+  Undo and redo; projects are saved and reopen without a new analysis.
+- **Per shot**: crossfade from the previous shot, original sound of a video (the music is
+  lowered meanwhile), motion photos (iPhone Live Photos, Google and Samsung motion photos)
+  played as short clips.
+- **Export**: 1080p or 4K, landscape or portrait. On Android the export carries on in the
+  background (foreground service with a progress notification); on iPhone it must stay in the
+  foreground and resumes from the start if interrupted.
+- **English and French** interface, following the phone language.
 - **Title card** with the trip dates ("June – July 2020"), blurred background behind portrait
   shots, slow motion for high frame rate clips, 25 or 30 fps output chosen from the footage.
 
@@ -70,17 +78,22 @@ app/                         Flutter app
   lib/engine/project.dart      editable project: shots measured in beats, edits, video passages
   lib/ui/timeline_page.dart    timeline editor with music preview
   lib/ui/timeline_sheets.dart  media picker, video passage, text on a shot
+  lib/engine/store.dart        saved projects (JSON, paths relative to the app folders)
+  lib/engine/live.dart         motion photos: Live Photo clip, MP4 inside Android motion photos
+  lib/l10n.dart                French / English texts
   lib/engine/render_title.dart title card (dart:ui)
   lib/engine/render_map.dart   map tiles + animated route (dart:ui)
   lib/engine/tiles.dart        tile providers and API keys
   lib/engine/native.dart       channel to the native engine
-  android/.../fr/escale/montage/   Kotlin engine (Media3)
+  android/.../fr/escale/montage/   Kotlin engine (Media3), export foreground service
+  android/.../androidx/media3/effect/EscaleFrameRepeat.kt  frame repetition for slow clips
   ios/Runner/                  Swift engine (AVFoundation, Core Image)
 tools/
   ref/                         original Python tool (montage.py, carte.py, gopro.py)
   make_fixtures.py             builds the test reference data from tools/ref
   icone.py                     draws the app icon in every size
-codemagic.yaml               iOS builds in the cloud (no Mac needed)
+codemagic.yaml               cloud builds: iOS (no Mac needed) and signed Android bundle
+docs/                        privacy policy, store listings (GitHub Pages)
 ```
 
 ## Building
@@ -127,6 +140,45 @@ Notes on iOS:
 - songs come from the Files app (MP3, AAC, ALAC, FLAC, WAV…); DRM-protected Apple Music
   tracks cannot be read.
 
+## Publishing
+
+### Google Play
+
+1. Create an upload key once (keep it and its passwords safe, never in the repository):
+   ```
+   keytool -genkey -v -keystore escale-upload.jks -keyalg RSA -keysize 2048 -validity 10000 -alias upload
+   ```
+2. Local builds: write `app/android/key.properties` (ignored by Git):
+   ```
+   storePassword=…
+   keyPassword=…
+   keyAlias=upload
+   storeFile=/absolute/path/escale-upload.jks
+   ```
+   then `flutter build appbundle --release`. Without this file, release builds use the debug key.
+3. Codemagic: upload the keystore under **escale_upload** (Team settings → Code signing
+   identities → Android keystores) and run **android-release**; it writes `key.properties`
+   and produces the signed `.aab`.
+4. Play Console: declare the foreground service (types `mediaProcessing`, `dataSync`) used to
+   keep encoding in the background. Store texts and data safety answers: `docs/store-listing.md`.
+
+### Built-in map key
+
+Published builds should not ask users for an API key. Create a Stadia Maps key and add it in
+Codemagic as `STADIA_API_KEY` in the variable group **escale_secrets**; both release
+workflows pass it with `--dart-define`. Locally: `flutter build … --dart-define=STADIA_API_KEY=…`.
+A key typed in the app still takes precedence.
+
+### App Store
+
+- Privacy manifest: `app/ios/Runner/PrivacyInfo.xcprivacy` (no tracking, no data collected;
+  file timestamps read inside the app container).
+- Privacy policy: `docs/privacy.md`, published with GitHub Pages (Settings → Pages → branch
+  `main`, folder `/docs`) at `https://syssouux.github.io/Escale/privacy.html`. GitHub Pages on a
+  private repository needs a paid GitHub plan; otherwise make the repository public or host the
+  page elsewhere.
+- Store texts and App Privacy answers: `docs/store-listing.md`.
+
 ## Tests
 
 ```
@@ -146,7 +198,8 @@ python tools/make_fixtures.py tools/ref montage_core/test/fixtures
 ```
 
 App tests (title card, text overlays, map rendering, frame rate choice, tile providers,
-isolates, the editable project, and the timeline screen driven with fake native services):
+isolates, the editable project, saved projects, motion photo extraction, and the timeline
+screen driven with fake native services):
 
 ```
 cd app
@@ -156,8 +209,11 @@ flutter test
 ## Status
 
 - Core: complete and tested against the Python reference.
-- Android: builds (APK); rendering still to be validated on real devices.
-- iOS: Swift engine written, syntax-checked; first full compilation runs on Codemagic.
+- App: timeline, projects, undo, translations tested on a PC with fake native services.
+- Android: builds (APK); rendering, crossfades, frame repetition and background export still to
+  be validated on real devices.
+- iOS: the first engine compiled on Codemagic; the additions (sound, crossfades, Live Photos,
+  interruption) are syntax-checked only until the next Codemagic build.
 
 ## App icon
 

@@ -1,6 +1,7 @@
 /// Timeline : aperçu en musique, plans calés sur les temps, retouches, réglages, export.
 library;
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -8,7 +9,9 @@ import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:material_ui/material_ui.dart';
 import 'package:montage_core/montage_core.dart';
 
+import '../engine/pipeline.dart' show ExportInterrupted;
 import '../engine/project.dart';
+import '../l10n.dart';
 import 'services.dart';
 import 'timeline_sheets.dart';
 
@@ -53,6 +56,10 @@ class _TimelinePageState extends State<TimelinePage> with SingleTickerProviderSt
   final _clips = <String, List<String>>{};
   final _pending = <String>{};
   final _analysing = Set<Media>.identity();
+  final _undo = <ProjectState>[];
+  final _redo = <ProjectState>[];
+  Timer? _saveTimer;
+  bool _liveBusy = false;
 
   @override
   void initState() {
@@ -64,6 +71,10 @@ class _TimelinePageState extends State<TimelinePage> with SingleTickerProviderSt
   @override
   void dispose() {
     _ticker.dispose();
+    if (_saveTimer?.isActive ?? false) {
+      _saveTimer!.cancel();
+      sv.save(p);
+    }
     if (playing) sv.musicPause();
     time.dispose();
     scroll.dispose();
@@ -84,14 +95,46 @@ class _TimelinePageState extends State<TimelinePage> with SingleTickerProviderSt
     _ensureClips();
   }
 
-  /// Applique une retouche ; si elle est refusée, dit pourquoi.
+  /// Applique une retouche (annulable) ; si elle est refusée, dit pourquoi.
   void _edit(String? Function() f) {
+    final before = p.snapshot();
     final err = f();
     if (err != null) {
       _toast(err);
       return;
     }
+    _pushUndo(before);
     setState(_derive);
+  }
+
+  /// Retouche qui ne peut pas être refusée.
+  void _change(void Function() f) => _edit(() {
+        f();
+        return null;
+      });
+
+  void _pushUndo(ProjectState before) {
+    _undo.add(before);
+    if (_undo.length > 60) _undo.removeAt(0);
+    _redo.clear();
+    _scheduleSave();
+  }
+
+  void _undoRedo(List<ProjectState> from, List<ProjectState> to) {
+    if (from.isEmpty) return;
+    to.add(p.snapshot());
+    p.restore(from.removeLast());
+    setState(() {
+      if (sel != null && sel! >= p.shots.length) sel = null;
+      _derive();
+    });
+    _scheduleSave();
+  }
+
+  /// Enregistrement automatique, une seconde après la dernière retouche.
+  void _scheduleSave() {
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(seconds: 1), () => sv.save(p));
   }
 
   void _toast(String msg) {
@@ -105,7 +148,7 @@ class _TimelinePageState extends State<TimelinePage> with SingleTickerProviderSt
   /// Aperçus des extraits vidéo, préparés en arrière-plan dans l'ordre des plans.
   void _ensureClips() {
     for (final e in d.cuts.entries) {
-      final m = p.shots[e.key].media;
+      final m = p.effective(p.shots[e.key]);
       final k = _clipKey(m, e.value);
       if (_clips.containsKey(k) || !_pending.add(k)) continue;
       sv.clipFrames(p, m, e.value).then((f) {
@@ -142,7 +185,7 @@ class _TimelinePageState extends State<TimelinePage> with SingleTickerProviderSt
     try {
       await sv.musicPlay(p.musicUri, p.musicStart + time.value);
     } catch (e) {
-      _toast('Lecture de la musique impossible : $e');
+      _toast(tr('Lecture de la musique impossible : $e', 'Cannot play the song: $e'));
       return;
     }
     _t0 = time.value;
@@ -211,12 +254,22 @@ class _TimelinePageState extends State<TimelinePage> with SingleTickerProviderSt
       appBar: AppBar(
         title: const Text('Timeline'),
         actions: [
-          IconButton(tooltip: 'Réglages', icon: const Icon(Icons.tune), onPressed: _settings),
+          IconButton(
+            tooltip: tr('Annuler', 'Undo'),
+            icon: const Icon(Icons.undo),
+            onPressed: _undo.isEmpty ? null : () => _undoRedo(_undo, _redo),
+          ),
+          IconButton(
+            tooltip: tr('Rétablir', 'Redo'),
+            icon: const Icon(Icons.redo),
+            onPressed: _redo.isEmpty ? null : () => _undoRedo(_redo, _undo),
+          ),
+          IconButton(tooltip: tr('Réglages', 'Settings'), icon: const Icon(Icons.tune), onPressed: _settings),
           Padding(
             padding: const EdgeInsets.only(right: 8),
             child: FilledButton.icon(
               icon: const Icon(Icons.movie_creation_outlined),
-              label: const Text('Exporter'),
+              label: Text(tr('Exporter', 'Export')),
               onPressed: _export,
             ),
           ),
@@ -252,34 +305,45 @@ class _TimelinePageState extends State<TimelinePage> with SingleTickerProviderSt
 
   /// Aperçu rapide : vignettes, extraits basse définition, textes ; pas de fond flou ni de
   /// carte animée (réservés à l'export).
-  Widget _preview(double t) {
-    final i = _shotAt(t);
-    final isMap = i >= p.shots.length;
-    final dt = t - d.starts[i];
-    Widget base;
-    if (isMap) {
-      base = const ColoredBox(
-        color: Color(0xFF16255E),
+  /// Image du plan [i] à [dt] secondes de son début (aperçu).
+  Widget _baseAt(int i, double dt) {
+    if (i >= p.shots.length) {
+      return ColoredBox(
+        color: const Color(0xFF16255E),
         child: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.map_outlined, color: Colors.white70, size: 48),
-              Text('Carte du voyage', style: TextStyle(color: Colors.white70)),
+              const Icon(Icons.map_outlined, color: Colors.white70, size: 48),
+              Text(tr('Carte du voyage', 'Trip map'), style: const TextStyle(color: Colors.white70)),
             ],
           ),
         ),
       );
-    } else {
-      final s = p.shots[i];
-      final c = d.cuts[i];
-      final frames = c == null ? null : _clips[_clipKey(s.media, c)];
-      if (c != null && frames != null && frames.isNotEmpty) {
-        final k = (dt * c.speed * kPreviewFps).floor().clamp(0, frames.length - 1);
-        base = Image.file(File(frames[k]), fit: BoxFit.contain, gaplessPlayback: true);
-      } else {
-        base = MediaThumb(media: s.media, services: sv, fit: BoxFit.contain);
-      }
+    }
+    final s = p.shots[i];
+    final m = p.effective(s);
+    final c = d.cuts[i];
+    final frames = c == null ? null : _clips[_clipKey(m, c)];
+    if (c != null && frames != null && frames.isNotEmpty) {
+      final k = (dt * c.speed * kPreviewFps).floor().clamp(0, frames.length - 1);
+      return Image.file(File(frames[k]), fit: BoxFit.contain, gaplessPlayback: true);
+    }
+    return MediaThumb(media: s.media, services: sv, fit: BoxFit.contain);
+  }
+
+  Widget _preview(double t) {
+    final i = _shotAt(t);
+    final isMap = i >= p.shots.length;
+    final dt = t - d.starts[i];
+    Widget base = _baseAt(i, dt);
+    // fondu enchaîné : le plan apparaît sur la fin prolongée du précédent
+    final fade = p.fadeFrames(i, d.frames) / p.fps;
+    if (fade > 0 && dt < fade) {
+      base = Stack(fit: StackFit.expand, children: [
+        _baseAt(i - 1, d.starts[i] - d.starts[i - 1] + dt),
+        Opacity(opacity: (dt / fade).clamp(0.0, 1.0), child: base),
+      ]);
     }
     return ClipRect(
       child: ColoredBox(
@@ -359,7 +423,7 @@ class _TimelinePageState extends State<TimelinePage> with SingleTickerProviderSt
       child: Row(
         children: [
           IconButton.filledTonal(
-            tooltip: playing ? 'Pause' : 'Lecture',
+            tooltip: playing ? tr('Pause', 'Pause') : tr('Lecture', 'Play'),
             icon: Icon(playing ? Icons.pause : Icons.play_arrow),
             onPressed: playing ? _pause : _play,
           ),
@@ -371,12 +435,12 @@ class _TimelinePageState extends State<TimelinePage> with SingleTickerProviderSt
           const Spacer(),
           Text('${p.music.bpm.round()} BPM', style: Theme.of(context).textTheme.bodySmall),
           IconButton(
-            tooltip: 'Dézoomer',
+            tooltip: tr('Dézoomer', 'Zoom out'),
             icon: const Icon(Icons.zoom_out),
             onPressed: () => setState(() => pps = math.max(6, pps / 1.5)),
           ),
           IconButton(
-            tooltip: 'Zoomer',
+            tooltip: tr('Zoomer', 'Zoom in'),
             icon: const Icon(Icons.zoom_in),
             onPressed: () => setState(() => pps = math.min(160, pps * 1.5)),
           ),
@@ -453,8 +517,11 @@ class _TimelinePageState extends State<TimelinePage> with SingleTickerProviderSt
     final scheme = Theme.of(context).colorScheme;
     final width = math.max(10.0, d.frames[i] / p.fps * pps);
     final flags = <IconData>[
+      if (s.fadeIn && i > 0) Icons.gradient,
       if (i == 0 && p.title.isNotEmpty) Icons.title,
       if (s.media.isVideo) Icons.videocam,
+      if (s.live) Icons.motion_photos_on_outlined,
+      if (s.sound) Icons.volume_up,
       if (s.caption != null) Icons.notes,
       if (s.hud && Project.hasTelemetry(s.media)) Icons.speed,
       if (s.start != null) Icons.push_pin_outlined,
@@ -534,11 +601,19 @@ class _TimelinePageState extends State<TimelinePage> with SingleTickerProviderSt
       return ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          Text('${p.shots.length} plans${p.hasMap ? ' + carte' : ''} · ${fmtTime(d.duration)}'
-              '${p.musicStart > 0 ? ' · musique depuis ${fmtTime(p.musicStart)}' : ''}'),
+          Text(tr(
+            '${p.shots.length} plans${p.hasMap ? ' + carte' : ''} · ${fmtTime(d.duration)}'
+                '${p.musicStart > 0 ? ' · musique depuis ${fmtTime(p.musicStart)}' : ''}',
+            '${p.shots.length} shots${p.hasMap ? ' + map' : ''} · ${fmtTime(d.duration)}'
+                '${p.musicStart > 0 ? ' · song from ${fmtTime(p.musicStart)}' : ''}',
+          )),
           const SizedBox(height: 8),
-          Text('Touche un plan pour le retoucher. Appui long puis glisser pour le déplacer. '
-              'Touche la règle des temps pour te placer.', style: small),
+          Text(
+              tr(
+                  'Touche un plan pour le retoucher. Appui long puis glisser pour le déplacer. '
+                      'Touche la règle des temps pour te placer.',
+                  'Tap a shot to edit it. Long-press and drag to move it. Tap the beat ruler to jump there.'),
+              style: small),
         ],
       );
     }
@@ -548,24 +623,33 @@ class _TimelinePageState extends State<TimelinePage> with SingleTickerProviderSt
       return ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          Text('Carte du voyage · ${p.mapDur.toStringAsFixed(1)} s'),
+          Text(tr('Carte du voyage · ${p.mapDur.toStringAsFixed(1)} s', 'Trip map · ${p.mapDur.toStringAsFixed(1)} s')),
           if (max > min + 0.1)
             Slider(
               min: min,
               max: max,
               value: p.mapDur.clamp(min, max),
+              onChangeStart: (_) => _pushUndo(p.snapshot()),
               onChanged: (v) => setState(() {
                 p.setMapDur(v);
                 _derive();
               }),
             ),
-          Text('La carte se dessine pendant 60 % de sa durée, puis reste affichée.', style: small),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(tr('Fondu enchaîné vers la carte', 'Crossfade into the map')),
+            value: p.mapFade,
+            onChanged: (v) => _change(() => p.mapFade = v),
+          ),
+          Text(tr('La carte se dessine pendant 60 % de sa durée, puis reste affichée.',
+              'The route draws during 60% of the map, then stays on screen.'), style: small),
         ],
       );
     }
     final s = p.shots[i];
     final m = s.media;
     final secs = d.frames[i] / p.fps;
+    final video = p.effective(s).isVideo;
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       children: [
@@ -574,20 +658,22 @@ class _TimelinePageState extends State<TimelinePage> with SingleTickerProviderSt
             Icon(m.isVideo ? Icons.videocam_outlined : Icons.photo_outlined, size: 18),
             const SizedBox(width: 6),
             Expanded(child: Text('${fmtDate(m.ts)} · ${m.name}', maxLines: 1, overflow: TextOverflow.ellipsis)),
-            Text('${s.beats} temps · ${secs.toStringAsFixed(1)} s'),
+            Text(tr('${s.beats} temps · ${secs.toStringAsFixed(1)} s', '${s.beats} beats · ${secs.toStringAsFixed(1)} s')),
           ],
         ),
-        if (p.culled.contains(m)) Text('Photo écartée par le tri (rafale ou flou)', style: small),
-        if (_analysing.contains(m)) const Padding(padding: EdgeInsets.only(top: 6), child: LinearProgressIndicator()),
+        if (p.culled.contains(m))
+          Text(tr('Photo écartée par le tri (rafale ou flou)', 'Photo set aside by culling (burst or blur)'), style: small),
+        if (_analysing.contains(p.effective(s)) || _liveBusy)
+          const Padding(padding: EdgeInsets.only(top: 6), child: LinearProgressIndicator()),
         const SizedBox(height: 8),
         Wrap(
           spacing: 6,
           runSpacing: 4,
           children: [
-            OutlinedButton(onPressed: () => _edit(() => p.resize(i, -p.barBeats)), child: const Text('−1 mesure')),
-            OutlinedButton(onPressed: () => _edit(() => p.resize(i, -1)), child: const Text('−1 temps')),
-            OutlinedButton(onPressed: () => _edit(() => p.resize(i, 1)), child: const Text('+1 temps')),
-            OutlinedButton(onPressed: () => _edit(() => p.resize(i, p.barBeats)), child: const Text('+1 mesure')),
+            OutlinedButton(onPressed: () => _edit(() => p.resize(i, -p.barBeats)), child: Text(tr('−1 mesure', '−1 bar'))),
+            OutlinedButton(onPressed: () => _edit(() => p.resize(i, -1)), child: Text(tr('−1 temps', '−1 beat'))),
+            OutlinedButton(onPressed: () => _edit(() => p.resize(i, 1)), child: Text(tr('+1 temps', '+1 beat'))),
+            OutlinedButton(onPressed: () => _edit(() => p.resize(i, p.barBeats)), child: Text(tr('+1 mesure', '+1 bar'))),
           ],
         ),
         const SizedBox(height: 4),
@@ -597,28 +683,28 @@ class _TimelinePageState extends State<TimelinePage> with SingleTickerProviderSt
           children: [
             FilledButton.tonalIcon(
               icon: const Icon(Icons.swap_horiz),
-              label: const Text('Remplacer'),
+              label: Text(tr('Remplacer', 'Replace')),
               onPressed: () => _pick(i, replace: true),
             ),
             FilledButton.tonalIcon(
               icon: const Icon(Icons.add),
-              label: const Text('Insérer après'),
+              label: Text(tr('Insérer après', 'Insert after')),
               onPressed: () => _pick(i, replace: false),
             ),
-            if (m.isVideo)
+            if (video)
               FilledButton.tonalIcon(
                 icon: const Icon(Icons.content_cut),
-                label: const Text('Passage'),
+                label: Text(tr('Passage', 'Passage')),
                 onPressed: () => _passage(i),
               ),
             FilledButton.tonalIcon(
               icon: const Icon(Icons.title),
-              label: Text(s.caption == null ? 'Texte' : 'Modifier le texte'),
+              label: Text(s.caption == null ? tr('Texte', 'Text') : tr('Modifier le texte', 'Edit text')),
               onPressed: () => _text(i),
             ),
             OutlinedButton.icon(
               icon: const Icon(Icons.delete_outline),
-              label: const Text('Retirer'),
+              label: Text(tr('Retirer', 'Remove')),
               onPressed: () => _edit(() {
                 final e = p.remove(i);
                 if (e == null) sel = null;
@@ -627,26 +713,72 @@ class _TimelinePageState extends State<TimelinePage> with SingleTickerProviderSt
             ),
           ],
         ),
+        if (i > 0)
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(tr('Fondu enchaîné depuis le plan précédent', 'Crossfade from the previous shot')),
+            value: s.fadeIn,
+            onChanged: (v) => _change(() => s.fadeIn = v),
+          ),
+        if (!m.isVideo)
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(tr('Photo animée (Live Photo)', 'Motion photo (Live Photo)')),
+            subtitle: Text(tr('Monte la courte vidéo enregistrée avec la photo', 'Uses the short clip saved with the photo'),
+                style: small),
+            value: s.live,
+            onChanged: _liveBusy ? null : (v) => _setLive(i, v),
+          ),
+        if (video && (s.sound || p.canSound(i)))
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(tr('Son d\'origine', 'Original sound')),
+            subtitle: Text(tr('La musique baisse pendant le plan', 'The music is lowered during the shot'), style: small),
+            value: s.sound,
+            onChanged: (v) => _change(() => s.sound = v),
+          ),
         if (Project.hasTelemetry(m))
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
-            title: const Text('Vitesse et altitude'),
+            title: Text(tr('Vitesse et altitude', 'Speed and altitude')),
             value: s.hud,
-            onChanged: (v) => setState(() => s.hud = v),
+            onChanged: (v) => _change(() => s.hud = v),
           ),
-        if (m.isVideo && s.start != null) Text('Passage choisi à la main', style: small),
+        if (video && s.start != null) Text(tr('Passage choisi à la main', 'Passage chosen by hand'), style: small),
       ],
     );
+  }
+
+  Future<void> _setLive(int i, bool on) async {
+    final s = p.shots[i];
+    if (!on) {
+      _change(() => s.live = false);
+      return;
+    }
+    setState(() => _liveBusy = true);
+    try {
+      final l = await sv.live(p, s.media);
+      if (!mounted) return;
+      if (l == null) {
+        _toast(tr('Cette photo n\'est pas animée', 'This photo has no motion'));
+      } else {
+        _change(() {
+          s.live = true;
+          s.start = null;
+        });
+      }
+    } catch (e) {
+      if (mounted) _toast(tr('Vidéo de la photo illisible : $e', 'Cannot read the photo\'s clip: $e'));
+    } finally {
+      if (mounted) setState(() => _liveBusy = false);
+    }
   }
 
   Future<void> _pick(int i, {required bool replace}) async {
     final m = await pickMedia(context, p, sv, around: p.shots[i].media);
     if (m == null || !mounted) return;
     if (replace) {
-      _edit(() {
-        p.replace(i, m);
-        return null;
-      });
+      _change(() => p.replace(i, m));
     } else {
       _edit(() {
         final e = p.insert(i + 1, m);
@@ -659,19 +791,16 @@ class _TimelinePageState extends State<TimelinePage> with SingleTickerProviderSt
 
   Future<void> _passage(int i) async {
     final s = p.shots[i];
-    _analyse(s.media);
+    _analyse(p.effective(s));
     final r = await choosePassage(context, p, sv, i, d.frames[i]);
     if (r == null || !mounted) return;
-    setState(() {
-      s.start = r.auto ? null : r.start;
-      _derive();
-    });
+    _change(() => s.start = r.auto ? null : r.start);
   }
 
   Future<void> _text(int i) async {
     final c = await editCaption(context, p.shots[i].caption);
     if (c == null || !mounted) return;
-    setState(() => p.shots[i].caption = c.text.trim().isEmpty ? null : c);
+    _change(() => p.shots[i].caption = c.text.trim().isEmpty ? null : c);
   }
 
   Future<bool> _confirm(String title, String body) async {
@@ -681,8 +810,8 @@ class _TimelinePageState extends State<TimelinePage> with SingleTickerProviderSt
         title: Text(title),
         content: Text(body),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Annuler')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Continuer')),
+          TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tr('Annuler', 'Cancel'))),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tr('Continuer', 'Continue'))),
         ],
       ),
     );
@@ -694,6 +823,7 @@ class _TimelinePageState extends State<TimelinePage> with SingleTickerProviderSt
   Future<void> _settings() async {
     if (playing) await _pause();
     if (!mounted) return;
+    final before = p.snapshot();
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -702,8 +832,9 @@ class _TimelinePageState extends State<TimelinePage> with SingleTickerProviderSt
         project: p,
         onChanged: () => setState(_derive),
         onMusicStart: (start) async {
-          final ok = await _confirm('Changer le départ de la musique ?',
-              'Le montage est recalculé depuis ce point : les retouches des plans seront perdues.');
+          final ok = await _confirm(tr('Changer le départ de la musique ?', 'Change where the song starts?'),
+              tr('Le montage est recalculé depuis ce point : les retouches des plans seront perdues (Annuler les retrouve).',
+                  'The film is rebuilt from this point: shot edits are lost (Undo brings them back).'));
           if (!ok || !mounted) return false;
           final err = p.setMusicStart(start);
           if (err != null) {
@@ -719,7 +850,14 @@ class _TimelinePageState extends State<TimelinePage> with SingleTickerProviderSt
         },
       ),
     );
-    if (mounted) setState(_derive);
+    if (!mounted) return;
+    final changed = before.title != p.title ||
+        before.dates != p.dates ||
+        before.mapDur != p.mapDur ||
+        before.musicStart != p.musicStart ||
+        before.w != p.w;
+    if (changed) _pushUndo(before);
+    setState(_derive);
   }
 
   // ── export
@@ -727,57 +865,83 @@ class _TimelinePageState extends State<TimelinePage> with SingleTickerProviderSt
   Future<void> _export() async {
     if (playing) await _pause();
     if (!mounted) return;
-    final step = ValueNotifier<(String, double?)>(('Préparation…', null));
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => PopScope(
-        canPop: false,
-        child: AlertDialog(
-          title: const Text('Export du montage'),
-          content: ValueListenableBuilder<(String, double?)>(
-            valueListenable: step,
-            builder: (context, v, child) => Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [Text(v.$1), const SizedBox(height: 12), LinearProgressIndicator(value: v.$2)],
+    _saveTimer?.cancel();
+    await sv.save(p);
+    while (mounted) {
+      final step = ValueNotifier<(String, double?)>((tr('Préparation…', 'Preparing…'), null));
+      if (!mounted) return;
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => PopScope(
+          canPop: false,
+          child: AlertDialog(
+            title: Text(tr('Export du montage', 'Exporting the film')),
+            content: ValueListenableBuilder<(String, double?)>(
+              valueListenable: step,
+              builder: (context, v, child) => Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(v.$1),
+                  const SizedBox(height: 12),
+                  LinearProgressIndicator(value: v.$2),
+                  const SizedBox(height: 12),
+                  Text(
+                    Platform.isIOS
+                        ? tr('Garde l\'appli ouverte jusqu\'à la fin.', 'Keep the app open until it finishes.')
+                        : tr('Tu peux quitter l\'appli : l\'export continue.', 'You can leave the app: the export carries on.'),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
             ),
           ),
         ),
-      ),
-    );
-    try {
-      final r = await sv.export(p, (msg, v) => step.value = (msg, v));
-      if (!mounted) return;
-      Navigator.of(context).pop();
-      await showDialog<void>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Montage enregistré'),
-          content: Text(r.log.join('\n')),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Fermer')),
-            FilledButton.icon(
-              icon: const Icon(Icons.play_arrow),
-              label: const Text('Voir'),
-              onPressed: () => sv.openVideo(r.galleryUri),
-            ),
-          ],
-        ),
       );
-    } catch (e) {
-      if (!mounted) return;
-      Navigator.of(context).pop();
-      await showDialog<void>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Échec de l\'export'),
-          content: Text('$e'),
-          actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Fermer'))],
-        ),
-      );
-    } finally {
-      step.dispose();
+      try {
+        final r = await sv.export(p, (msg, v) => step.value = (msg, v));
+        await sv.save(p);
+        if (!mounted) return;
+        Navigator.of(context).pop();
+        await showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text(tr('Montage enregistré', 'Film saved')),
+            content: Text(r.log.join('\n')),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('Fermer', 'Close'))),
+              FilledButton.icon(
+                icon: const Icon(Icons.play_arrow),
+                label: Text(tr('Voir', 'Watch')),
+                onPressed: () => sv.openVideo(r.galleryUri),
+              ),
+            ],
+          ),
+        );
+        return;
+      } on ExportInterrupted {
+        if (!mounted) return;
+        Navigator.of(context).pop();
+        final again = await _confirm(tr('Export interrompu', 'Export interrupted'),
+            tr('L\'appli est passée en arrière-plan pendant l\'encodage. Le reprendre depuis le début ?',
+                'The app went to the background while encoding. Start the export again?'));
+        if (!again) return;
+      } catch (e) {
+        if (!mounted) return;
+        Navigator.of(context).pop();
+        await showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text(tr('Échec de l\'export', 'Export failed')),
+            content: Text('$e'),
+            actions: [TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('Fermer', 'Close')))],
+          ),
+        );
+        return;
+      } finally {
+        step.dispose();
+      }
     }
   }
 }
@@ -899,10 +1063,10 @@ class _SettingsSheetState extends State<_SettingsSheet> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text('Réglages du montage', style: Theme.of(context).textTheme.titleMedium),
+          Text(tr('Réglages du montage', 'Film settings'), style: Theme.of(context).textTheme.titleMedium),
           TextField(
             controller: _title,
-            decoration: const InputDecoration(labelText: 'Titre'),
+            decoration: InputDecoration(labelText: tr('Titre', 'Title')),
             onChanged: (v) {
               p.title = v;
               widget.onChanged();
@@ -910,15 +1074,32 @@ class _SettingsSheetState extends State<_SettingsSheet> {
           ),
           TextField(
             controller: _dates,
-            decoration: const InputDecoration(labelText: 'Dates sous le titre'),
+            decoration: InputDecoration(labelText: tr('Dates sous le titre', 'Dates under the title')),
             onChanged: (v) {
               p.dates = v;
               widget.onChanged();
             },
           ),
           const SizedBox(height: 12),
+          Text(tr('Définition du film', 'Film resolution')),
+          const SizedBox(height: 4),
+          SegmentedButton<bool>(
+            segments: const [
+              ButtonSegment(value: false, label: Text('1080p')),
+              ButtonSegment(value: true, label: Text('4K')),
+            ],
+            selected: {p.isUhd},
+            onSelectionChanged: (v) {
+              setState(() => p.setResolution(uhd: v.first));
+              widget.onChanged();
+            },
+          ),
+          if (p.isUhd)
+            Text(tr('4K : fichier environ trois fois plus lourd, export plus long.',
+                '4K: file about three times larger, longer export.'), style: Theme.of(context).textTheme.bodySmall),
+          const SizedBox(height: 12),
           if (p.hasMap && maxMap > minMap + 0.1) ...[
-            Text('Durée de la carte : ${p.mapDur.toStringAsFixed(1)} s'),
+            Text(tr('Durée de la carte : ${p.mapDur.toStringAsFixed(1)} s', 'Map duration: ${p.mapDur.toStringAsFixed(1)} s')),
             Slider(
               min: minMap,
               max: maxMap,
@@ -929,7 +1110,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
               },
             ),
           ],
-          Text('Départ dans la musique : ${fmtTime(_start)}'),
+          Text(tr('Départ dans la musique : ${fmtTime(_start)}', 'Song starts at: ${fmtTime(_start)}')),
           if (maxStart > 0)
             Slider(
               min: 0,
@@ -946,7 +1127,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
                       await widget.onMusicStart(_start);
                       if (mounted) setState(() => _start = p.musicStart);
                     },
-              child: const Text('Appliquer le départ'),
+              child: Text(tr('Appliquer le départ', 'Apply start point')),
             ),
           ),
         ],

@@ -425,6 +425,36 @@ final class MediaEngine {
     return im.transformed(by: CGAffineTransform(scaleX: k, y: k))
   }
 
+  // MARK: Live Photos
+
+  /// Vidéo d'une Live Photo écrite dans [out] (.mov) → chemin, durée, cadence ; nil si la photo
+  /// n'est pas animée.
+  func livePhoto(uri: String, out: String) async throws -> [String: Any]? {
+    guard uri.hasPrefix("ph://") else { return nil }
+    let asset = try Self.phAsset(uri)
+    guard asset.mediaSubtypes.contains(.photoLive),
+          let res = PHAssetResource.assetResources(for: asset).first(where: { $0.type == .pairedVideo })
+    else { return nil }
+    let url = URL(fileURLWithPath: out)
+    try? FileManager.default.removeItem(at: url)
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let opts = PHAssetResourceRequestOptions()
+    opts.isNetworkAccessAllowed = true
+    try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+      PHAssetResourceManager.default().writeData(for: res, toFile: url, options: opts) { error in
+        if let error { cont.resume(throwing: error) } else { cont.resume() }
+      }
+    }
+    let av = AVURLAsset(url: url)
+    let duration = try await av.load(.duration).seconds
+    var fps = 30.0
+    if let track = try await av.loadTracks(withMediaType: .video).first {
+      let nominal = try await track.load(.nominalFrameRate)
+      fps = Double(nominal)
+    }
+    return ["path": url.path, "duration": duration, "fps": fps]
+  }
+
   // MARK: photothèque
 
   /// Enregistre le film dans la photothèque, album « Montages » → « ph://<identifiant> ».

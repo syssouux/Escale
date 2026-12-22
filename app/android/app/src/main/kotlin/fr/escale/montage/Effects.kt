@@ -10,6 +10,7 @@ import android.graphics.Typeface
 import android.opengl.GLES20
 import android.util.LruCache
 import androidx.media3.common.C
+import androidx.media3.common.VideoCompositorSettings
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.GlProgram
@@ -281,9 +282,18 @@ class FadeToBlack(private val totalUs: Long, private val fadeS: Double) : RgbMat
     }
 }
 
-/** Fondu de sortie de la musique (PCM 16 bits ou float). */
+/**
+ * Gain de la musique : fondu de sortie sur [fadeS] secondes avant [totalUs], et atténuation à
+ * [duck] pendant les plans dont on garde le son d'origine ([ducks], µs depuis le début du film),
+ * avec des rampes de 0,25 s. Les échantillons sont comptés depuis le départ choisi.
+ */
 @UnstableApi
-class AudioFadeOut(private val totalUs: Long, private val fadeS: Double) : BaseAudioProcessor() {
+class MusicGain(
+    private val totalUs: Long,
+    private val fadeS: Double,
+    private val ducks: List<LongArray> = emptyList(),
+    private val duck: Double = 1.0,
+) : BaseAudioProcessor() {
     private var frames = 0L
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -291,6 +301,22 @@ class AudioFadeOut(private val totalUs: Long, private val fadeS: Double) : BaseA
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         }
         return inputAudioFormat
+    }
+
+    private fun duckGain(t: Double): Double {
+        var g = 1.0
+        for (r in ducks) {
+            val a = r[0] / 1e6
+            val b = r[1] / 1e6
+            val inside = when {
+                t < a - RAMP || t > b + RAMP -> 0.0
+                t < a -> (t - (a - RAMP)) / RAMP
+                t > b -> ((b + RAMP) - t) / RAMP
+                else -> 1.0
+            }
+            g = min(g, 1.0 - inside * (1.0 - duck))
+        }
+        return g
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -302,7 +328,8 @@ class AudioFadeOut(private val totalUs: Long, private val fadeS: Double) : BaseA
         val frameBytes = ch * (if (isFloat) 4 else 2)
         val end = totalUs / 1e6
         while (inputBuffer.remaining() >= frameBytes) {
-            val g = ((end - frames / rate) / fadeS).coerceIn(0.0, 1.0)
+            val t = frames / rate
+            val g = ((end - t) / fadeS).coerceIn(0.0, 1.0) * (if (ducks.isEmpty()) 1.0 else duckGain(t))
             for (c in 0 until ch) {
                 if (isFloat) {
                     out.putFloat((inputBuffer.float * g).toFloat())
@@ -317,5 +344,29 @@ class AudioFadeOut(private val totalUs: Long, private val fadeS: Double) : BaseA
 
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
         frames = 0
+    }
+
+    private companion object {
+        const val RAMP = 0.25
+    }
+}
+
+/**
+ * Fondus enchaînés : la séquence principale (au-dessus) apparaît progressivement sur la fin
+ * prolongée du plan précédent (séquence 1) pendant chaque fenêtre [début, fin] en µs.
+ */
+@UnstableApi
+class CrossfadeSettings(private val w: Int, private val h: Int, private val windows: List<LongArray>) :
+    VideoCompositorSettings {
+    override fun getOutputSize(inputSizes: List<Size>): Size = Size(w, h)
+
+    override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings {
+        val win = windows.firstOrNull { presentationTimeUs >= it[0] && presentationTimeUs < it[1] }
+        val a = if (inputId == 0) {
+            if (win == null) 1f else ((presentationTimeUs - win[0]).toFloat() / (win[1] - win[0])).coerceIn(0f, 1f)
+        } else {
+            if (win == null) 0f else 1f
+        }
+        return StaticOverlaySettings.Builder().setAlphaScale(a).build()
     }
 }
