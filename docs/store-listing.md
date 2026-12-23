@@ -4,7 +4,8 @@ Textes prêts à coller. Les captures d'écran restent à faire sur un télépho
 
 ## Commun
 
-- **Nom** : Escale
+- **Nom** : Escale Tempo (une autre appli « Escale » existe déjà sur l'App Store ; vérifier la marque
+  sur TMview, https://www.tmdn.org/tmview, avant de publier)
 - **Catégorie** : Photo et vidéo (App Store) · Vidéo/Éditeurs vidéo (Play Store)
 - **Âge** : 4+ (App Store) · Tout public (Play Store)
 - **Politique de confidentialité** : https://syssouux.github.io/Escale/privacy.html
@@ -18,10 +19,10 @@ Textes prêts à coller. Les captures d'écran restent à faire sur un télépho
 Vos photos et vidéos de voyage montées sur votre musique, avec la carte du parcours.
 
 **Description** :
-Escale transforme les photos et vidéos d'un voyage en un film calé sur la musique de votre choix.
+Escale Tempo transforme les photos et vidéos d'un voyage en un film calé sur la musique de votre choix.
 
 • Le montage suit le tempo : chaque coupe tombe sur un temps, le rythme s'accélère dans les refrains.
-• Les meilleures images : rafales, doublons et photos floues sont écartés, et pour chaque vidéo Escale garde le passage le plus stable.
+• Les meilleures images : rafales, doublons et photos floues sont écartés, et pour chaque vidéo Escale Tempo garde le passage le plus stable.
 • La carte du voyage : le parcours se dessine à la fin du film, à partir de la position de vos photos et de la télémétrie GoPro.
 • GoPro : vitesse et altitude en surimpression, ralentis des vidéos à haute cadence.
 • Une vraie timeline : allongez ou raccourcissez un plan d'un temps ou d'une mesure, déplacez, remplacez, ajoutez du texte, des fondus enchaînés, le son d'origine d'une vidéo, les Live Photos.
@@ -39,10 +40,10 @@ Tout est calculé sur le téléphone : vos photos, vidéos et musiques ne sont e
 Your travel photos and videos edited to your music, with a map of the route.
 
 **Description**:
-Escale turns the photos and videos of a trip into a film cut to the song of your choice.
+Escale Tempo turns the photos and videos of a trip into a film cut to the song of your choice.
 
 • Edited to the tempo: every cut lands on a beat, and the pace picks up in the choruses.
-• The best shots: bursts, duplicates and blurry photos are left out, and Escale keeps the steadiest part of each video.
+• The best shots: bursts, duplicates and blurry photos are left out, and Escale Tempo keeps the steadiest part of each video.
 • A map of the trip: the route draws itself at the end of the film, from your photos' locations and GoPro telemetry.
 • GoPro: speed and altitude overlay, slow motion for high frame rate clips.
 • A real timeline: lengthen or shorten a shot by a beat or a bar, move, replace, add text, crossfades, a video's original sound, Live Photos.

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="export_channel">Video export</string>
-    <string name="export_title">Escale: exporting the film</string>
+    <string name="export_title">Escale Tempo: exporting the film</string>
     <string name="export_text">Preparing…</string>
 </resources>

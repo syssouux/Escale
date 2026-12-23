@@ -1,9 +1,9 @@
-# Escale
+# Escale Tempo
 
 **Turn your holiday photos and videos into a montage cut to the beat of a song, with an
 animated GPS map of the trip.**
 
-Escale is a Flutter app for Android and iOS. Pick the album of a trip and a song: the app
+Escale Tempo is a Flutter app for Android and iOS. Pick the album of a trip and a song: the app
 detects the tempo, cuts on the beat, keeps the best photos and the steadiest parts of each
 video, and ends with a map that draws the route you travelled. Everything runs on the phone.
 
@@ -43,7 +43,7 @@ App Store and Google Play.
 ## Architecture: no GPL, no ffmpeg
 
 The original Python tool relied on ffmpeg (x264 and vidstab are GPL), which cannot ship on
-the App Store, and FFmpegKit is no longer maintained. Escale bundles no ffmpeg: all the
+the App Store, and FFmpegKit is no longer maintained. Escale Tempo bundles no ffmpeg: all the
 analysis is pure Dart, and video goes through the operating system's own frameworks, whose
 hardware encoders cover the H.264 / AAC licensing.
 

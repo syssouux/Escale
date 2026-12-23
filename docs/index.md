@@ -1,8 +1,8 @@
 ---
-title: Escale
+title: Escale Tempo
 ---
 
-# Escale
+# Escale Tempo
 
 Holiday photo and video montage cut to the beat of your music, with an animated map of the
 trip. Android and iPhone; everything is processed on the phone.

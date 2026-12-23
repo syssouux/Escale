@@ -1,4 +1,4 @@
-"""Icône d'Escale : soleil couchant sur la mer, dont le reflet est un égaliseur audio.
+"""Icône d'Escale Tempo : soleil couchant sur la mer, dont le reflet est un égaliseur audio.
 
 Génère toutes les tailles iOS (AppIcon, sans transparence) et Android (icône adaptative :
 fond, premier plan, monochrome pour les icônes à thème, plus les anciennes icônes).

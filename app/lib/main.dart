@@ -11,7 +11,7 @@ import 'ui/services.dart';
 import 'ui/timeline_page.dart';
 import 'ui/timeline_sheets.dart' show fmtTime;
 
-const kVersion = '0.5.0';
+const kVersion = '0.5.1';
 
 void main() {
   // crédits affichés dans l'écran des licences, avec ceux des bibliothèques
@@ -21,7 +21,7 @@ Map data © OpenStreetMap contributors, available under the Open Database Licens
 https://www.openstreetmap.org/copyright
 
 Map tiles: Stadia Maps, MapTiler or Thunderforest (as selected), under their own terms.''');
-    yield const LicenseEntryWithLineBreaks(['Escale'], '''
+    yield const LicenseEntryWithLineBreaks(['Escale Tempo'], '''
 MIT License — Copyright (c) 2026 syssouux
 https://github.com/syssouux/Escale''');
   });
@@ -34,7 +34,7 @@ class EscaleApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Escale',
+      title: 'Escale Tempo',
       theme: ThemeData(colorSchemeSeed: const Color(0xFF0073BE), useMaterial3: true),
       darkTheme: ThemeData(colorSchemeSeed: const Color(0xFF0073BE), brightness: Brightness.dark, useMaterial3: true),
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
@@ -209,7 +209,7 @@ class _HomePageState extends State<HomePage> {
   void _about() {
     showAboutDialog(
       context: context,
-      applicationName: 'Escale',
+      applicationName: 'Escale Tempo',
       applicationVersion: kVersion,
       applicationIcon: Image.asset('assets/icon.png', width: 48, height: 48),
       applicationLegalese: '© 2026 syssouux — MIT',
@@ -240,7 +240,7 @@ class _HomePageState extends State<HomePage> {
     final mp = _mapPrefs;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Escale'),
+        title: const Text('Escale Tempo'),
         actions: [IconButton(tooltip: tr('À propos', 'About'), icon: const Icon(Icons.info_outline), onPressed: _about)],
       ),
       body: _error != null
@@ -258,7 +258,7 @@ class _HomePageState extends State<HomePage> {
                           ListTile(
                             contentPadding: EdgeInsets.zero,
                             leading: const Icon(Icons.view_timeline_outlined),
-                            title: Text(s.title.isEmpty ? 'Escale' : s.title),
+                            title: Text(s.title.isEmpty ? 'Escale Tempo' : s.title),
                             subtitle: Text(tr('${s.dates} · ${s.shots} plans · ${fmtTime(s.duration)}',
                                 '${s.dates} · ${s.shots} shots · ${fmtTime(s.duration)}')),
                             trailing: IconButton(

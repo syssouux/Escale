@@ -1,6 +1,6 @@
 name: montage_core
 description: >-
-  Core of Escale: music analysis, beat-synced shot planning, GoPro telemetry,
+  Core of Escale Tempo: music analysis, beat-synced shot planning, GoPro telemetry,
   photo culling and trip map geometry. Pure Dart, no dependencies.
 version: 0.1.0
 publish_to: none

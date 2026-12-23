@@ -249,7 +249,7 @@ Future<MontageResult> exportMontage(Project p, {required StepCallback onStep}) a
       tileCache: Directory('${cache.path}/tiles'),
       tileUrl: p.settings.tileUrl,
       attribution: p.settings.attribution,
-      userAgent: 'Escale/0.5 (Flutter; github.com/syssouux/Escale)',
+      userAgent: 'EscaleTempo/0.5 (Flutter; github.com/syssouux/Escale)',
       onProgress: (v) => onStep(tr('Dessin de la carte', 'Drawing the map'), v),
     );
   }
@@ -338,7 +338,7 @@ Future<MontageResult> exportMontage(Project p, {required StepCallback onStep}) a
   }
   final first = p.shots.map((s) => s.media.ts).reduce(math.min);
   final d = DateTime.fromMillisecondsSinceEpoch((first * 1000).round());
-  final safe = (title.isEmpty ? 'Escale' : title).replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+  final safe = (title.isEmpty ? 'Escale Tempo' : title).replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
   final name = '${d.year}-${d.month.toString().padLeft(2, '0')} - $safe.mp4';
   final uri = await NativeEngine.saveToGallery(path, name);
   note(tr('Montage enregistré : ${Platform.isIOS ? 'album Montages' : 'Films/Montages'}/$name',
