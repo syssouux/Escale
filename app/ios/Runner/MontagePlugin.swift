@@ -47,9 +47,12 @@ final class MontagePlugin: NSObject, FlutterPlugin, FlutterStreamHandler, UIDocu
       pickMusic(result)
     case "decodeAudio":
       run(result) {
-        try await engine.decodeAudio(uri: Args.str(a, "uri"), out: Args.str(a, "out"))
-        return nil
+        try await engine.decodeAudio(
+          uri: Args.str(a, "uri"), out: Args.str(a, "out"), maxSeconds: Args.dbl(a, "maxSeconds", 1200),
+          onProgress: { [weak self] p in self?.progress(p) })
       }
+    case "lastCrash":
+      result(nil)                 // pas de rapport de plantage sur iOS (voir Xcode Organizer)
     case "videoFrames":
       run(result) {
         try await engine.videoFrames(

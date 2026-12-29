@@ -30,6 +30,12 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         engine = Engine(applicationContext)
+        val version = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        CrashLog.install(applicationContext, version)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         EventChannel(messenger, "montage/progress").setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
@@ -43,8 +49,12 @@ class MainActivity : FlutterActivity() {
         MethodChannel(messenger, "montage/engine").setMethodCallHandler { call, result ->
             when (call.method) {
                 "pickMusic" -> pickMusic(result)
+                "lastCrash" -> result.success(CrashLog.take(applicationContext))
                 "decodeAudio" -> background(result) {
-                    engine.decodeAudio(call.argument<String>("uri")!!, call.argument<String>("out")!!)
+                    engine.decodeAudio(
+                        call.argument<String>("uri")!!, call.argument<String>("out")!!,
+                        call.argument<Number>("maxSeconds")?.toDouble() ?: 1200.0,
+                    ) { p -> main.post { progressSink?.success(p) } }
                 }
                 "videoFrames" -> background(result) {
                     engine.videoFrames(

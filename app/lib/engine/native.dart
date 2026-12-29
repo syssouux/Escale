@@ -18,16 +18,39 @@ class NativeEngine {
     return (r['uri'] as String, (r['name'] as String?) ?? 'musique');
   }
 
-  /// Musique décodée en PCM mono float à 22 050 Hz.
-  static Future<Float32List> decodeAudio(String uri, String outPath) async {
-    await _ch.invokeMethod('decodeAudio', {'uri': uri, 'out': outPath});
-    final b = await File(outPath).readAsBytes();
-    final bd = ByteData.sublistView(b);
-    final out = Float32List(b.length ~/ 4);
-    for (var i = 0; i < out.length; i++) {
-      out[i] = bd.getFloat32(i * 4, Endian.little);
+  /// Décode la musique en PCM mono float 22 050 Hz dans [outPath] (lire avec [readPcm]), sans
+  /// dépasser [maxSeconds]. [onProgress] reçoit 0..1. Renvoie la durée écrite, en secondes.
+  static Future<double> decodeAudio(String uri, String outPath,
+      {double maxSeconds = 1200, void Function(double)? onProgress}) async {
+    final sub = onProgress == null
+        ? null
+        : _progress.receiveBroadcastStream().listen((v) {
+            if (v is num) onProgress(v.toDouble());
+          });
+    try {
+      await _ch.invokeMethod('decodeAudio', {'uri': uri, 'out': outPath, 'maxSeconds': maxSeconds});
+    } finally {
+      await sub?.cancel();
     }
-    return out;
+    return File(outPath).lengthSync() / 4 / 22050;
+  }
+
+  /// Relit le PCM écrit par [decodeAudio] (appelable dans un isolate).
+  static Float32List readPcm(String path) {
+    final b = File(path).readAsBytesSync();
+    final n = b.length ~/ 4;
+    if (Endian.host == Endian.little) return b.buffer.asFloat32List(b.offsetInBytes, n);
+    final bd = ByteData.sublistView(b);
+    return Float32List(n)..setAll(0, [for (var i = 0; i < n; i++) bd.getFloat32(i * 4, Endian.little)]);
+  }
+
+  /// Rapport du dernier plantage du moteur natif (Android), ou null.
+  static Future<String?> lastCrash() async {
+    try {
+      return await _ch.invokeMethod<String>('lastCrash');
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Images en niveaux de gris w × h, une tous les 1/fps s (analyse du tremblement), écrites

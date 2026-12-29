@@ -177,6 +177,15 @@ List<int> trackBeats(List<double> env, double period, {double tightness = 100.0}
 }
 
 /// Analyse complète, identique à analyse_music() du script Python.
+double _meanSquare(Float32List y, int a, int b) {
+  var s = 0.0;
+  for (var i = a; i < b; i++) {
+    final v = y[i].toDouble();
+    s += v * v;
+  }
+  return s / math.max(b - a, 1);
+}
+
 MusicAnalysis analyseMusic(Float32List y) {
   final oe = onsetEnvelope(y);
   final env = oe.env, t = oe.t;
@@ -198,18 +207,14 @@ MusicAnalysis analyseMusic(Float32List y) {
     final frac = den < 0 ? 0.5 * (a - c) / den : 0.0;
     times.add(t[i] + frac.clamp(-0.5, 0.5).toDouble() * kHop / kSampleRate);
   }
-  final c2 = Float64List(y.length + 1);
-  for (var i = 0; i < y.length; i++) {
-    final v = y[i].toDouble();
-    c2[i + 1] = c2[i] + v * v;
-  }
   final e = <int>[
     for (final x in [...times, y.length / kSampleRate])
       math.min(math.max(pyRound(x * kSampleRate), 0), y.length)
   ];
+  // énergie moyenne de chaque temps, sommée directement (une somme cumulée sur tout le morceau
+  // coûterait 8 octets par échantillon : 200 Mo pour 20 min)
   final loud = <double>[
-    for (var j = 0; j < e.length - 1; j++)
-      10 * log10((c2[e[j + 1]] - c2[e[j]]) / math.max(e[j + 1] - e[j], 1) + 1e-12)
+    for (var j = 0; j < e.length - 1; j++) 10 * log10(_meanSquare(y, e[j], e[j + 1]) + 1e-12)
   ];
   return MusicAnalysis(times, strength, loud, period * kHop / kSampleRate, y.length / kSampleRate);
 }

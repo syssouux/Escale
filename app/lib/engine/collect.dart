@@ -112,7 +112,8 @@ Future<Collected> collect({
   final byId = <String, Media>{};
   var k = 0;
   for (final a in all.values) {
-    onStep(tr('Lecture des médias (${++k}/${all.length})', 'Reading media ($k/${all.length})'), k / all.length);
+    // progression de la collecte : lecture 0 → 0,6 puis analyse des photos 0,6 → 1
+    onStep(tr('Lecture des médias (${++k}/${all.length})', 'Reading media ($k/${all.length})'), 0.6 * k / all.length);
     if (a.type != AssetType.image && a.type != AssetType.video) continue;
     // Android : content://… ; iOS : identifiant de la photothèque, résolu par le moteur natif
     // (photo_manager ne donne pas d'adresse de fichier pour les photos sur iOS)
@@ -173,7 +174,8 @@ Future<Collected> collect({
   var q = 0;
   final photos = pool.where((m) => !m.isVideo).toList();
   for (final m in photos) {
-    onStep('Analyse des photos (${++q}/${photos.length})', q / math.max(1, photos.length));
+    onStep(tr('Analyse des photos (${++q}/${photos.length})', 'Checking photos ($q/${photos.length})'),
+        0.6 + 0.4 * q / math.max(1, photos.length));
     await _quality(all[m.id]!, m);
   }
   return Collected(pool, everything, uris);

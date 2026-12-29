@@ -6,7 +6,6 @@ library;
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:material_ui/material_ui.dart' show DateTimeRange;
@@ -63,12 +62,19 @@ const double kMaxShakeAnalysis = 1200;
 // Calculs lourds en isolate. Chaque closure est créée dans une petite fonction où seuls ses
 // arguments sont visibles : créée dans une grande fonction, elle emporterait tout son contexte
 // (rappels vers l'interface compris, intransmissibles) et Isolate.run échouerait.
-Future<MusicAnalysis> _analyseMusicAsync(Float32List pcm) => Isolate.run(() => analyseMusic(pcm));
+Future<MusicAnalysis> _analyseMusicAsync(String pcmPath) =>
+    Isolate.run(() => analyseMusic(NativeEngine.readPcm(pcmPath)));
+
+/// Durée de musique analysée au plus : au-delà, la suite du morceau est ignorée.
+const double kMaxMusic = 1200;
 
 Future<List<double>> _shakeAsync(String grayPath, int n) =>
     Isolate.run(() => shakeProfile(NativeEngine.readFrames(grayPath, n, 128, 64), 128, 64));
 
 /// Analyse du voyage et plan automatique, prêt à retoucher dans la timeline.
+///
+/// [onStep] reçoit des étapes avec la progression d'ensemble (0..1) et des notes (progression
+/// nulle) : collecte 0 → 40 %, musique 40 → 56 %, tremblement des vidéos 56 → 100 %.
 Future<Project> analyseTrip({
   required Album source,
   Album? selection,
@@ -80,13 +86,15 @@ Future<Project> analyseTrip({
   required StepCallback onStep,
 }) async {
   void note(String m) => onStep(m, null);
+  StepCallback span(double a, double b) =>
+      (m, v) => onStep(m, v == null ? null : a + (b - a) * v.clamp(0.0, 1.0));
 
   final store = await ProjectStore.open();
   final id = DateTime.now().millisecondsSinceEpoch.toRadixString(36);
   final work = Directory(store.workDir(id))..createSync(recursive: true);
 
   // 1. médias
-  final col = await collect(source: source.path, selection: selection?.path, range: range, onStep: onStep);
+  final col = await collect(source: source.path, selection: selection?.path, range: range, onStep: span(0, 0.40));
   if (selection != null) {
     final n = col.pool.where((m) => m.selected).length;
     note(tr('Pré-tri : $n médias, ${col.everything.length} au total pour la carte',
@@ -119,10 +127,23 @@ Future<Project> analyseTrip({
   final fps = chooseFps(pool);
   note(tr('Cadence : $fps images/s', 'Frame rate: $fps fps'));
 
-  // 4. musique
-  onStep(tr('Analyse de la musique…', 'Analysing the song…'), null);
-  final pcm = await NativeEngine.decodeAudio(musicUri, '${work.path}/music.f32');
-  final music = await _analyseMusicAsync(pcm);
+  // 4. musique : décodée au fil de l'eau, puis analysée dans un isolate qui relit le fichier
+  final decoding = tr('Lecture de la musique', 'Reading the song');
+  onStep(decoding, 0.40);
+  final pcmPath = '${work.path}/music.f32';
+  final seconds = await NativeEngine.decodeAudio(musicUri, pcmPath,
+      maxSeconds: kMaxMusic, onProgress: (v) => onStep(decoding, 0.40 + 0.12 * v));
+  if (seconds < 20) {
+    throw StateError(tr('Musique illisible ou trop courte (${seconds.toStringAsFixed(1)} s)',
+        'The song cannot be read or is too short (${seconds.toStringAsFixed(1)} s)'));
+  }
+  if (seconds >= kMaxMusic - 1) {
+    note(tr('Musique longue : seules les ${kMaxMusic ~/ 60} premières minutes sont utilisées',
+        'Long song: only the first ${kMaxMusic ~/ 60} minutes are used'));
+  }
+  onStep(tr('Analyse du rythme', 'Finding the beat'), 0.52);
+  final music = await _analyseMusicAsync(pcmPath);
+  File(pcmPath).deleteSync();
 
   // 5. plan automatique
   final p = Project(
@@ -152,14 +173,26 @@ Future<Project> analyseTrip({
         '${p.dropped.length} item(s) left out: not enough music'));
   }
 
-  // 6. passages vidéo : télémétrie GoPro, sinon tremblement image par image
+  // 6. passages vidéo : télémétrie GoPro, sinon tremblement image par image ; chaque vidéo
+  // occupe une part de la barre proportionnelle à sa durée (les GoPro ne coûtent rien)
   final videos = <Media>[];
   for (final sh in p.shots) {
     if (sh.media.isVideo && !videos.any((v) => identical(v, sh.media))) videos.add(sh.media);
   }
+  double weight(Media v) => v.tel == null && v.duration <= kMaxShakeAnalysis ? math.max(1.0, v.duration) : 0.0;
+  final total = videos.fold(0.0, (s, v) => s + weight(v));
+  var done = 0.0;
+  onStep(tr('Plan de montage prêt', 'Edit plan ready'), 0.56);
   for (var k = 0; k < videos.length; k++) {
-    await ensureCost(p, videos[k], onStep: onStep, label: tr('Analyse du tremblement (${k + 1}/${videos.length})', 'Measuring shake (${k + 1}/${videos.length})'));
+    final w = weight(videos[k]);
+    final a = total > 0 ? 0.56 + 0.44 * done / total : 1.0;
+    final b = total > 0 ? 0.56 + 0.44 * (done + w) / total : 1.0;
+    await ensureCost(p, videos[k],
+        onStep: span(a, b),
+        label: tr('Analyse du tremblement (${k + 1}/${videos.length})', 'Measuring shake (${k + 1}/${videos.length})'));
+    done += w;
   }
+  onStep(tr('Terminé', 'Done'), 1);
   return p;
 }
 

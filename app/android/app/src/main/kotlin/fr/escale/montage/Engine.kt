@@ -40,96 +40,203 @@ class Engine(private val ctx: Context) {
     private var nextFd = 1
 
     // ───────────────────────── musique → PCM mono 22 050 Hz (float32, little-endian)
-    fun decodeAudio(uri: String, out: String) {
+    /**
+     * Décode la musique et l'écrit au fil de l'eau : rien n'est gardé en mémoire à la cadence
+     * d'origine (un FLAC 24 bits / 192 kHz de 5 min pèserait plus de 200 Mo une fois décodé).
+     * Au-delà de [maxSeconds], la suite du morceau est ignorée. Renvoie la durée écrite (s).
+     */
+    fun decodeAudio(uri: String, out: String, maxSeconds: Double, onProgress: (Double) -> Unit = {}): Double {
         val ex = MediaExtractor()
-        ex.setDataSource(ctx, Uri.parse(uri), null)
-        var track = -1
-        for (i in 0 until ex.trackCount) {
-            if (ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) {
-                track = i
-                break
-            }
-        }
-        require(track >= 0) { "aucune piste audio dans la musique" }
-        ex.selectTrack(track)
-        val fmt = ex.getTrackFormat(track)
-        val codec = MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME)!!)
-        codec.configure(fmt, null, null, 0)
-        codec.start()
-        var rate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-        var channels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-        var encoding = AudioFormat.ENCODING_PCM_16BIT
-        val mono = FloatList()
-        val info = MediaCodec.BufferInfo()
-        var inDone = false
-        var outDone = false
+        var codec: MediaCodec? = null
         try {
-            while (!outDone) {
-                if (!inDone) {
-                    val ii = codec.dequeueInputBuffer(10_000)
-                    if (ii >= 0) {
-                        val n = ex.readSampleData(codec.getInputBuffer(ii)!!, 0)
-                        if (n < 0) {
-                            codec.queueInputBuffer(ii, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inDone = true
-                        } else {
-                            codec.queueInputBuffer(ii, 0, n, ex.sampleTime, 0)
-                            ex.advance()
-                        }
-                    }
-                }
-                val oi = codec.dequeueOutputBuffer(info, 10_000)
-                if (oi == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    val f = codec.outputFormat
-                    rate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                    channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-                    if (f.containsKey(MediaFormat.KEY_PCM_ENCODING)) encoding = f.getInteger(MediaFormat.KEY_PCM_ENCODING)
-                } else if (oi >= 0) {
-                    val buf = codec.getOutputBuffer(oi)!!
-                    buf.position(info.offset)
-                    buf.limit(info.offset + info.size)
-                    buf.order(ByteOrder.nativeOrder())
-                    if (encoding == AudioFormat.ENCODING_PCM_FLOAT) {
-                        val fb = buf.asFloatBuffer()
-                        val n = fb.remaining() / channels
-                        for (i in 0 until n) {
-                            var s = 0f
-                            for (c in 0 until channels) s += fb.get(i * channels + c)
-                            mono.add(s / channels)
-                        }
-                    } else {
-                        val sb = buf.asShortBuffer()
-                        val n = sb.remaining() / channels
-                        for (i in 0 until n) {
-                            var s = 0f
-                            for (c in 0 until channels) s += sb.get(i * channels + c)
-                            mono.add(s / channels / 32768f)
-                        }
-                    }
-                    codec.releaseOutputBuffer(oi, false)
-                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outDone = true
+            ex.setDataSource(ctx, Uri.parse(uri), null)
+            var track = -1
+            for (i in 0 until ex.trackCount) {
+                if (ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) {
+                    track = i
+                    break
                 }
             }
+            require(track >= 0) { "aucune piste audio dans la musique" }
+            ex.selectTrack(track)
+            val fmt = ex.getTrackFormat(track)
+            val mime = fmt.getString(MediaFormat.KEY_MIME)!!
+            val c = try {
+                MediaCodec.createDecoderByType(mime)
+            } catch (e: Exception) {
+                throw IllegalStateException("format audio non pris en charge par le téléphone ($mime)", e)
+            }
+            codec = c
+            c.configure(fmt, null, null, 0)
+            c.start()
+            val maxUs = (maxSeconds * 1e6).toLong()
+            val durUs = if (fmt.containsKey(MediaFormat.KEY_DURATION)) fmt.getLong(MediaFormat.KEY_DURATION) else 0L
+            val spanUs = (if (durUs > 0) min(durUs, maxUs) else maxUs).coerceAtLeast(1L)
+            // le FLAC est souvent décodé par l'extracteur lui-même (piste audio/raw) : l'encodage
+            // des échantillons est alors donné par la piste
+            var encoding = if (fmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) fmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                else AudioFormat.ENCODING_PCM_16BIT
+            var rate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            var channels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            val info = MediaCodec.BufferInfo()
+            var inDone = false
+            var outDone = false
+            var lastP = -1.0
+            var mono = FloatArray(8192)
+            var rs: Resampler? = null
+            var kept = 0L                                   // échantillons d'entrée gardés
+            var limit = Long.MAX_VALUE
+            F32Writer(out).use { w ->
+                while (!outDone) {
+                    if (!inDone) {
+                        val ii = c.dequeueInputBuffer(10_000)
+                        if (ii >= 0) {
+                            val n = ex.readSampleData(c.getInputBuffer(ii)!!, 0)
+                            if (n < 0 || ex.sampleTime > maxUs) {
+                                c.queueInputBuffer(ii, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inDone = true
+                            } else {
+                                c.queueInputBuffer(ii, 0, n, ex.sampleTime, 0)
+                                ex.advance()
+                            }
+                        }
+                    }
+                    val oi = c.dequeueOutputBuffer(info, 10_000)
+                    if (oi == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        val f = c.outputFormat
+                        if (rs == null) {
+                            rate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                            channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        }
+                        if (f.containsKey(MediaFormat.KEY_PCM_ENCODING)) encoding = f.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                    } else if (oi >= 0) {
+                        val r = rs ?: Resampler(rate, SR) { a, n -> w.write(a, n) }.also {
+                            rs = it
+                            limit = (maxSeconds * rate).toLong()
+                        }
+                        val buf = c.getOutputBuffer(oi)!!
+                        buf.position(info.offset)
+                        buf.limit(info.offset + info.size)
+                        buf.order(ByteOrder.nativeOrder())
+                        val frames = info.size / (bytesPerSample(encoding) * channels)
+                        if (mono.size < frames) mono = FloatArray(frames)
+                        downmix(buf, encoding, channels, frames, mono)
+                        val n = min(frames.toLong(), limit - kept).toInt()
+                        if (n > 0) r.push(mono, n)
+                        kept += n
+                        c.releaseOutputBuffer(oi, false)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0 || kept >= limit) outDone = true
+                        val p = min(1.0, info.presentationTimeUs.toDouble() / spanUs)
+                        if (p - lastP >= 0.01) {
+                            lastP = p
+                            onProgress(p)
+                        }
+                    }
+                }
+                rs?.finish()
+            }
+            return (rs?.written ?: 0L).toDouble() / SR
         } finally {
-            codec.stop()
-            codec.release()
+            try {
+                codec?.stop()
+            } catch (_: Exception) {
+            }
+            codec?.release()
             ex.release()
         }
-        val y = resample(mono.toArray(), rate, SR)
-        val bb = ByteBuffer.allocate(y.size * 4).order(ByteOrder.LITTLE_ENDIAN)
-        bb.asFloatBuffer().put(y)
-        FileOutputStream(out).use { it.write(bb.array()) }
     }
 
-    /** Rééchantillonnage par sinus cardinal fenêtré (Hann, 16 passages par zéro, table de 1024 phases). */
-    private fun resample(x: FloatArray, from: Int, to: Int): FloatArray {
-        if (from == to) return x
-        val ratio = to.toDouble() / from
-        val fc = 0.95 * min(1.0, ratio)                    // coupure, en fraction du Nyquist d'entrée
-        val half = ceil(16 / fc).toInt()
-        val taps = 2 * half
-        val phases = 1024
-        val table = Array(phases) { p ->
+    private fun bytesPerSample(encoding: Int): Int = when (encoding) {
+        AudioFormat.ENCODING_PCM_8BIT -> 1
+        AudioFormat.ENCODING_PCM_16BIT -> 2
+        PCM_24BIT_PACKED -> 3
+        AudioFormat.ENCODING_PCM_FLOAT, PCM_32BIT -> 4
+        else -> throw IllegalStateException("format d'échantillons non pris en charge ($encoding)")
+    }
+
+    /** Moyenne des canaux, en float [-1, 1], quel que soit le format des échantillons. */
+    private fun downmix(buf: ByteBuffer, encoding: Int, channels: Int, frames: Int, dst: FloatArray) {
+        val inv = 1f / channels
+        when (encoding) {
+            AudioFormat.ENCODING_PCM_FLOAT -> {
+                val fb = buf.asFloatBuffer()
+                for (i in 0 until frames) {
+                    var s = 0f
+                    for (ch in 0 until channels) s += fb.get(i * channels + ch)
+                    dst[i] = s * inv
+                }
+            }
+            AudioFormat.ENCODING_PCM_16BIT -> {
+                val sb = buf.asShortBuffer()
+                for (i in 0 until frames) {
+                    var s = 0f
+                    for (ch in 0 until channels) s += sb.get(i * channels + ch)
+                    dst[i] = s * inv / 32768f
+                }
+            }
+            PCM_32BIT -> {
+                val ib = buf.asIntBuffer()
+                for (i in 0 until frames) {
+                    var s = 0.0
+                    for (ch in 0 until channels) s += ib.get(i * channels + ch)
+                    dst[i] = (s * inv / 2147483648.0).toFloat()
+                }
+            }
+            PCM_24BIT_PACKED -> {                        // 3 octets, petit-boutiste
+                val o = buf.position()
+                for (i in 0 until frames) {
+                    var s = 0f
+                    for (ch in 0 until channels) {
+                        val k = o + 3 * (i * channels + ch)
+                        val v = (buf.get(k).toInt() and 0xff) or ((buf.get(k + 1).toInt() and 0xff) shl 8) or
+                            (buf.get(k + 2).toInt() shl 16)
+                        s += v
+                    }
+                    dst[i] = s * inv / 8388608f
+                }
+            }
+            AudioFormat.ENCODING_PCM_8BIT -> {           // non signé, centré sur 128
+                val o = buf.position()
+                for (i in 0 until frames) {
+                    var s = 0f
+                    for (ch in 0 until channels) s += (buf.get(o + i * channels + ch).toInt() and 0xff) - 128
+                    dst[i] = s * inv / 128f
+                }
+            }
+            else -> throw IllegalStateException("format d'échantillons non pris en charge ($encoding)")
+        }
+    }
+
+    /** Écriture de floats little-endian, par blocs. */
+    private class F32Writer(path: String) : java.io.Closeable {
+        private val os = java.io.BufferedOutputStream(FileOutputStream(path), 1 shl 16)
+        private val bb = ByteBuffer.allocate(4 * 8192).order(ByteOrder.LITTLE_ENDIAN)
+        fun write(a: FloatArray, n: Int) {
+            var i = 0
+            while (i < n) {
+                val k = min(8192, n - i)
+                bb.clear()
+                bb.asFloatBuffer().put(a, i, k)
+                os.write(bb.array(), 0, 4 * k)
+                i += k
+            }
+        }
+        override fun close() = os.close()
+    }
+
+    /**
+     * Rééchantillonnage en flux par sinus cardinal fenêtré (Hann, 16 passages par zéro, table de
+     * 1024 phases) : seule la fenêtre en cours est gardée en mémoire. Mêmes valeurs qu'un calcul
+     * sur le morceau entier (les échantillons hors du morceau comptent pour zéro).
+     */
+    private class Resampler(from: Int, to: Int, private val sink: (FloatArray, Int) -> Unit) {
+        private val same = from == to
+        private val ratio = to.toDouble() / from
+        private val fc = 0.95 * min(1.0, ratio)                 // coupure, en fraction du Nyquist d'entrée
+        private val half = ceil(16 / fc).toInt()
+        private val taps = 2 * half
+        private val phases = 1024
+        private val table = if (same) emptyArray() else Array(phases) { p ->
             val phi = p.toDouble() / phases
             val w = DoubleArray(taps) { j ->
                 val d = phi + (half - 1 - j)
@@ -140,25 +247,69 @@ class Engine(private val ctx: Context) {
             val s = w.sum()
             FloatArray(taps) { (w[it] / s).toFloat() }
         }
-        val n = floor(x.size * ratio).toInt()
-        val out = FloatArray(n)
-        for (i in 0 until n) {
-            val t = i / ratio
-            val c = floor(t).toInt()
-            val k = table[min(phases - 1, ((t - c) * phases).toInt())]
-            val k0 = c - half + 1
-            var s = 0f
-            if (k0 >= 0 && k0 + taps <= x.size) {
-                for (j in 0 until taps) s += x[k0 + j] * k[j]
-            } else {
-                for (j in 0 until taps) {
-                    val idx = k0 + j
-                    if (idx >= 0 && idx < x.size) s += x[idx] * k[j]
-                }
+        private var buf = FloatArray(1 shl 15)                  // entrée en attente ; buf[0] = indice base
+        private var len = 0
+        private var base = 0L
+        private var nIn = 0L
+        private val out = FloatArray(4096)
+        private var outN = 0
+        var written = 0L
+            private set
+
+        fun push(x: FloatArray, n: Int) {
+            if (same) {
+                sink(x, n)
+                written += n
+                return
             }
-            out[i] = s
+            if (len + n > buf.size) buf = buf.copyOf(maxOf(buf.size * 2, len + n))
+            System.arraycopy(x, 0, buf, len, n)
+            len += n
+            nIn += n
+            produce(false)
         }
-        return out
+
+        fun finish() {
+            if (!same) produce(true)
+            flush()
+        }
+
+        private fun produce(last: Boolean) {
+            val total = if (last) floor(nIn * ratio).toLong() else Long.MAX_VALUE
+            while (written + outN < total) {
+                val t = (written + outN) / ratio
+                val c = floor(t).toLong()
+                if (!last && c + half >= base + len) break        // fenêtre pas encore complète
+                val k = table[min(phases - 1, ((t - c) * phases).toInt())]
+                val start = (c - half + 1 - base).toInt()
+                var s = 0f
+                if (start >= 0 && start + taps <= len) {
+                    for (j in 0 until taps) s += buf[start + j] * k[j]
+                } else {
+                    for (j in 0 until taps) {
+                        val idx = start + j
+                        if (idx >= 0 && idx < len) s += buf[idx] * k[j]
+                    }
+                }
+                out[outN++] = s
+                if (outN == out.size) flush()
+            }
+            // l'entrée sous la fenêtre de la prochaine sortie ne servira plus
+            val keep = floor((written + outN) / ratio).toLong() - half + 1
+            val drop = (keep - base).coerceIn(0L, len.toLong()).toInt()
+            if (drop > 0) {
+                System.arraycopy(buf, drop, buf, 0, len - drop)
+                len -= drop
+                base += drop
+            }
+        }
+
+        private fun flush() {
+            if (outN == 0) return
+            sink(out, outN)
+            written += outN
+            outN = 0
+        }
     }
 
     // ───────────────────────── images basse définition pour l'analyse du tremblement
@@ -453,18 +604,10 @@ class Engine(private val ctx: Context) {
         return uri.toString()
     }
 
-    /** Tableau de floats extensible (évite la boxe de List<Float>). */
-    private class FloatList {
-        private var a = FloatArray(1 shl 16)
-        private var n = 0
-        fun add(v: Float) {
-            if (n == a.size) a = a.copyOf(a.size * 2)
-            a[n++] = v
-        }
-        fun toArray(): FloatArray = a.copyOf(n)
-    }
-
     companion object {
         const val SR = 22050
+        // AudioFormat.ENCODING_PCM_24BIT_PACKED et ENCODING_PCM_32BIT (constantes d'Android 12)
+        private const val PCM_24BIT_PACKED = 21
+        private const val PCM_32BIT = 22
     }
 }

@@ -131,8 +131,14 @@ final class MediaEngine {
 
   /// PCM mono float 32 bits (petit-boutiste) à 22 050 Hz : AVFoundation rééchantillonne et
   /// mélange les canaux. MP3, AAC, ALAC, FLAC, WAV…
-  func decodeAudio(uri: String, out: String) async throws {
+  /// Musique en PCM mono float 22 050 Hz, écrite au fil de l'eau ; au-delà de [maxSeconds], la suite
+  /// est ignorée. Renvoie la durée écrite (s).
+  func decodeAudio(
+    uri: String, out: String, maxSeconds: Double, onProgress: @escaping (Double) -> Void
+  ) async throws -> Double {
     let asset = try await avAsset(uri)
+    let assetSeconds = (try? await asset.load(.duration))?.seconds ?? 0
+    let span = assetSeconds.isFinite && assetSeconds > 0 ? min(maxSeconds, assetSeconds) : maxSeconds
     guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
       throw EngineError("Aucune piste audio dans ce fichier")
     }
@@ -154,17 +160,33 @@ final class MediaEngine {
     }
     let fh = try Self.createFile(out)
     defer { try? fh.close() }
+    let maxBytes = Int(maxSeconds * 22050) * 4
+    var written = 0
+    var lastP = -1.0
     while let sb = output.copyNextSampleBuffer() {
       guard let bb = CMSampleBufferGetDataBuffer(sb) else { continue }
-      let n = CMBlockBufferGetDataLength(bb)
-      if n == 0 { continue }
+      let n = min(CMBlockBufferGetDataLength(bb), maxBytes - written)
+      if n <= 0 { continue }
       var data = Data(count: n)
       let st = data.withUnsafeMutableBytes { raw in
         CMBlockBufferCopyDataBytes(bb, atOffset: 0, dataLength: n, destination: raw.baseAddress!)
       }
-      if st == kCMBlockBufferNoErr { try fh.write(contentsOf: data) }
+      if st == kCMBlockBufferNoErr {
+        try fh.write(contentsOf: data)
+        written += n
+      }
+      let p = min(1, Double(written) / 4 / 22050 / span)
+      if p - lastP >= 0.01 {
+        lastP = p
+        onProgress(p)
+      }
+      if written >= maxBytes {
+        reader.cancelReading()
+        break
+      }
     }
     if reader.status == .failed { throw reader.error ?? EngineError("Décodage audio interrompu") }
+    return Double(written) / 4 / 22050
   }
 
   static func createFile(_ path: String) throws -> FileHandle {
